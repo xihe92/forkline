@@ -1,0 +1,138 @@
+# How Forkline is tested for correctness
+
+Line coverage says which code ran in a test, not whether the test would have
+noticed it doing the wrong thing. Forkline's core promises are about plans of
+any shape: that paths keep their own maps, that joins merge them by the
+documented rules, and that the plan checks reject exactly the plans that can
+go wrong. Those promises are tested by comparing the real code with small,
+independent models over hundreds of thousands of generated plans. Then the
+tests themselves are tested by breaking the code on purpose.
+
+> **If you know Spring:** think of the generated plans as jqwik or
+> junit-quickcheck properties, the models as a reference implementation in
+> the test sources, and the deliberate breakage as PIT mutation testing.
+
+## The engine against a model
+
+Two property tests in `crates/forkline-engine/tests` generate plans, run each
+one through the engine, and run it through a reference model written from
+the rules in [The request map](../core/request-map.md#values-at-a-fork) and
+[Branching and forking](../core/branching.md). The model shares no code with
+the engine.
+
+- `semantics.rs` builds plans from nested pieces: forks with and without
+  `spawn`, detached arms, forks without a join, forks whose paths go straight
+  on to an enclosing join, branches with and without a join, multibranches
+  that choose any set of arms (none included), joins that write a key, and
+  nodes that set, change in place, remove or fail. It runs both conflict
+  policies.
+- `graphs.rs` draws any directed acyclic graph of steps, branches,
+  multibranches and joins, and keeps the ones the plan checks accept. This
+  reaches shapes that nesting can't: a join fed by links from different
+  depths, a join feeding another join with the same owner, a branch arm that
+  also feeds another arm, links that skip levels.
+
+Each plan runs on a single-threaded runtime with a paused clock and on four
+worker threads. The test compares whether the request succeeds and the
+reply. `graphs.rs` also compares the map every step saw, detached paths
+included. Extra leaf steps that only record what they see are added under
+most nodes, so a wrong map anywhere shows, not only in the reply.
+
+## The plan checks against brute force
+
+`crates/forkline-plan/tests/rules.rs` generates plan graphs and simulates
+every way their branches and multibranches can choose. Then it checks the two
+plan checks that decide what is allowed:
+
+- **where paths meet:** a node that isn't a join is rejected for having
+  incoming links that can both carry a path in one request, exactly when some
+  choice really sends two paths to it;
+- **the data check:** an `in` read the checks accept never runs on a missing
+  key under any choice (soundness), and a read they reject really can miss
+  its key (precision).
+
+Soundness is checked on every plan. Precision is checked with a small
+allowance. In about 1 plan in 20,000, the data check rejects a read that is
+always fine. Telling that it is fine needs knowing which arm a branch took,
+past the point where its arms meet: for example, a branch whose arms feed two
+joins, one of which feeds the other. Rejecting such a plan is safe, and
+declaring the key `opt` accepts it. The test fails if the check gets
+noticeably stricter than that.
+
+`crates/forkline-plan/tests/compile.rs` also has a named test for each rule
+and for each mistake the property test found, so the rules are pinned down
+whatever the generator happens to draw.
+
+## Breaking the code on purpose
+
+A test that passes doesn't prove it can fail. So each of these tests was
+run against deliberately broken copies of the code it covers, one change at
+a time. Each copy had one thing wrong: a merge rule, the dirty-bit
+bookkeeping, a copy-on-write, a join's owner, when a join fires, a branch
+treated as a fork, a multibranch's arms, a removal ignored. A copy that still
+passes means the test has a blind spot. Then the generator or the checks are
+extended until it fails.
+
+| Test | Broken copies | Caught | Not caught |
+| --- | --- | --- | --- |
+| `semantics.rs` | 11 | 11 | |
+| `graphs.rs` | 16 | 14 | 2 that change speed only: always saving a base at a fork, always copying a value before a change |
+| `rules.rs` with `compile.rs` | 20 | 20 | |
+
+Some broken copies need rare shapes to show. The generators are tuned to
+produce them: plans are repaired toward valid shapes, and half of them link
+mostly to recent nodes, for long chains and deep nesting. On every push, CI
+runs the default counts. The nightly run uses 100 times as many plans for
+`rules.rs`, about 70 times as many for `graphs.rs`, and 50 times as many for
+`semantics.rs`.
+
+## What these tests have found
+
+- **The merge rule:** when a path changed a key and then forked again, and
+  the inner paths went straight on to an outer join, the join counted the one
+  change once per path. The request failed with a merge conflict, or under
+  `on_conflict = "drop"` lost the key. Paths holding the very same value now
+  count as one change.
+- **The data check accepted plans that could read a missing key:** a fork
+  path that removes the key while another writes it; two fork paths writing
+  it under `on_conflict = "drop"`; a conflict dropped inside a fork arm; a
+  fork path that writes it but may stop at a branch or multibranch before the
+  join. It now follows the merge rules key by key.
+- **The data check was too strict** about joins after a multibranch whose
+  every arm writes the key (with no arm chosen, the join doesn't run), joins
+  fed twice by one write, and joins fed by a branch arm that also feeds
+  another arm.
+- **Where paths meet:** an ordinary node fed by two arms of a branch nested
+  inside another branch's arm was rejected, though only one path can arrive.
+- **The book** said a join after a multibranch that chose nothing continues
+  at once. It doesn't run at all; its path ends there.
+
+None of these needed a change to the engine's scheduler. Its join and frame
+bookkeeping matched the model on every plan generated.
+
+## Running them longer
+
+```sh
+RULES_CASES=2000000 cargo test --release -p forkline-plan --test rules
+GRAPH_CASES=100000 cargo test --release -p forkline-engine --test graphs
+SEMANTICS_CASES=20000 cargo test --release -p forkline-engine --test semantics
+```
+
+A failure prints the smallest plan that shows it, in plan-file form, and
+proptest saves it in a `.proptest-regressions` file, so the next run tries it
+first.
+
+## What isn't covered this way
+
+- Timeouts, deadlines and cancellation: `JoinStep::Done` joins, request
+  deadlines and cancelled paths are tested with ordinary tests, not against
+  the model.
+- Panics in modules, and subplans: ordinary tests only.
+- Services (retries, circuit breakers, rate limits) and the server: their own
+  tests, load tests, soaks, fuzzing and HTTP/2 conformance (see
+  [Load, soak and fuzzing](load-soak-fuzz.md)).
+
+## See also
+
+- [Testing plans](plans.md): testing your own plans.
+- [Plans](../core/plans.md#what-is-checked-when-a-plan-loads): the rules the plan checks enforce.

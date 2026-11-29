@@ -56,7 +56,10 @@ A nightly run:
   (`scripts/h2spec-check.sh`; expected failures, each with its reason, are in
   `scripts/h2spec-allow.txt`);
 - runs `scripts/blocking-check.sh`, a load test built with
-  `--cfg tokio_unstable` that fails on any slow task poll.
+  `--cfg tokio_unstable` that fails on any slow task poll;
+- runs the model tests (`rules.rs`, `graphs.rs`, `semantics.rs`; see the
+  book's "How Forkline is tested for correctness") with many more generated
+  plans.
 
 ## The book
 

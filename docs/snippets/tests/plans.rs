@@ -59,7 +59,10 @@ async fn notify_runs_every_listed_channel_and_joins_the_receipts() {
     assert_eq!(status, Status::Ok);
     assert_eq!(body["price_cents"], 700 + 499);
     assert_eq!(body["receipts"], serde_json::json!(["email: order A1", "sms: order A1"]));
-    let (_, body) = call("notify", &ORDER.replace(r#"["sms","email"]"#, "[]")).await;
+    // No channel: `receipts` never runs, and `collect` merges `price` alone.
+    let (status, body) = call("notify", &ORDER.replace(r#"["sms","email"]"#, "[]")).await;
+    assert_eq!(status, Status::Ok);
+    assert_eq!(body["price_cents"], 700 + 499);
     assert_eq!(body["receipts"], serde_json::json!([]));
 }
 

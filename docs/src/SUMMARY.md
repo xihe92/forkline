@@ -41,6 +41,7 @@
 - [Testing modules](testing/modules.md)
 - [Testing plans](testing/plans.md)
 - [Load, soak and fuzzing](testing/load-soak-fuzz.md)
+- [How Forkline is tested for correctness](testing/correctness.md)
 - [Performance](testing/performance.md)
 
 # Appendix

@@ -108,13 +108,21 @@ Data rules:
 
 - a key has the same type everywhere in the plan;
 - `rename` names keys the module has, and doesn't map two keys to one;
-- every `in` key a node reads is written upstream on every path that reaches
-  it, counting only what every request that gets there wrote: where links
-  meet after a fork, a key written on any path counts; after a branch, it
-  must be written on every arm; after a multibranch, only what was written
-  before it counts, since it may choose no arm. A node that may remove a key
-  leaves nothing to rely on. The terminal is exempt: it can run after a
-  failure anywhere.
+- every `in` key a node reads is there in every request that gets to the
+  node, whatever its branches and multibranches choose. A node that may
+  remove a key leaves nothing to rely on. Where links meet, the check follows
+  the [merge rules](request-map.md#values-at-a-fork): at a join after a fork,
+  a key written on any path counts, provided no path may remove it, a path
+  that brings it is sure to arrive, and under `on_conflict = "drop"` no two
+  paths may change it through different nodes; after a branch, it must be
+  there whichever arm runs; after a multibranch, whichever set of arms runs
+  (with no arm, the join doesn't run). At a node that isn't a join, only one
+  path arrives, so the key must be there on every link. The terminal is
+  exempt: it can run after a failure anywhere.
+
+  The check is exact for most plans. In a few it rejects a read that is
+  always fine, because telling needs knowing which arm a branch took past
+  where its arms meet. Declare such a key `opt`.
 
 Warnings don't reject the plan; they are logged when it loads and printed by
 `check`, and flag shapes that are almost always mistakes:

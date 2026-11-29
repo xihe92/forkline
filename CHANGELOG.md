@@ -285,6 +285,19 @@ see "Before 1.0.0" for what remains.
   one change, or the key removed on each) now count as one change. Before,
   the request failed with `merge_conflict`, or with `on_conflict = "drop"`
   the key was silently removed.
+- The plan data check missed ways a key can be absent where paths meet, so
+  plans that could read a missing `in` key were accepted: a fork path that
+  removes the key, while another writes it; two fork paths that write it
+  under `on_conflict = "drop"` (a conflict removes it); a conflict dropped
+  inside a fork arm; and a fork path that writes it but may stop at a branch
+  or multibranch before the join. The check now follows the merge rules key
+  by key, and accepts, as it should, a key every arm of a multibranch writes
+  (with no arm chosen, the join doesn't run) and joins fed twice by one write.
+  A node that isn't a join, where only one path arrives, needs the key on
+  every incoming link.
+- An ordinary node fed by two arms of a branch nested inside another
+  branch's arm was rejected as a place two paths meet, though only one path
+  can arrive.
 - The raw request body is released as soon as the decode node returns.
   Before, it stayed alive until the first fork, or to the end of a plan with
   no fork, so a 1 MB request held 1 MB more than its parsed form (patch).
@@ -306,6 +319,15 @@ see "Before 1.0.0" for what remains.
 - Services: breaker half-open behaviour, queueing at the concurrency limit,
   HTTP 502/504 retried and 500 not, gRPC status mapping, deadline,
   cancellation and connection failures, `services.toml` shape errors.
+- Correctness against models (see the book's "How Forkline is tested for
+  correctness"): `forkline-engine/tests/semantics.rs` and `graphs.rs` run
+  generated plans, nested and arbitrary graphs, through the engine and a
+  reference model, comparing the reply and the map every node saw;
+  `forkline-plan/tests/rules.rs` checks the meeting rule and the data check
+  against every choice of every branch. Each test was run against
+  deliberately broken copies of the code it covers until all were caught
+  (behaviour-preserving changes excepted). The nightly run repeats them with
+  more cases.
 - CI fails below 88% line coverage (90% today, up from 81%).
 - Tests run with cargo-nextest (`.config/nextest.toml`): one process per
   test, a warning after 60 s and a kill after 3 minutes that names the hung

@@ -171,8 +171,10 @@ removes the key from the result. Without the removal, the merge would see
 `receipt` changed on two paths, with two values, and report a conflict; with
 it, the join has changed `receipt` too, and a key the join changed keeps the
 join's value, here none.
-The join continues when no running path can still reach it; with a
-multibranch that chose nothing, that is immediately.
+The join continues when no running path can still reach it. A join that no
+path reaches doesn't run at all: when `channels` chooses nothing, `receipts`
+never runs and that path ends there, and `collect` merges `price`'s path
+alone.
 
 After the last call, the engine merges the paths with the rules in
 [The request map](request-map.md#values-at-a-fork). Here `receipts` and

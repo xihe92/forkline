@@ -77,7 +77,7 @@ failures are listed, each with its reason, in `scripts/h2spec-allow.txt`.
 | --- | --- |
 | Every push and pull request | Lint, tests (with a 50 ms blocking detector on every node), line coverage of at least 88%, the Rust 1.88 build, dependency audit, a 60-second run of every fuzz target, this book |
 | Nightly, when `main` changed | Benchmarks against the previous night (fail on a 10% regression or a p99 over 50 µs), a 30-minute soak on jemalloc |
-| Nightly, always | Every fuzz target for 30 minutes, HTTP/2 conformance, a load test built with `tokio_unstable` that fails on any slow task poll |
+| Nightly, always | Every fuzz target for 30 minutes, HTTP/2 conformance, a load test built with `tokio_unstable` that fails on any slow task poll, the [model tests](correctness.md) with many more generated plans |
 
 ## See also
 
