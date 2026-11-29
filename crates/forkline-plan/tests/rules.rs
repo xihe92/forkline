@@ -113,7 +113,7 @@ impl Build for J {
 }
 impl Join for J {
     type Io<'a> = Empty<'a>;
-    fn on_path(&self, _: &Ctx, _: Empty<'_>, _: Empty<'_>) -> Result<JoinStep, NodeError> {
+    fn on_path(&self, _: &Ctx, _: &Empty<'_>, _: Empty<'_>) -> Result<JoinStep, NodeError> {
         Ok(JoinStep::Wait)
     }
 }
@@ -126,8 +126,41 @@ impl Build for JW1 {
 }
 impl Join for JW1 {
     type Io<'a> = JoinW1Io<'a>;
-    fn on_path(&self, _: &Ctx, _: JoinW1Io<'_>, _: JoinW1Io<'_>) -> Result<JoinStep, NodeError> {
+    fn on_path(&self, _: &Ctx, _: &JoinW1Io<'_>, _: JoinW1Io<'_>) -> Result<JoinStep, NodeError> {
         Ok(JoinStep::Wait)
+    }
+}
+interface! {
+    #[forkline(crate = forkline_core)]
+    pub struct JoinR0Io { in k0: u32 }
+}
+/// Reads `k0` in `on_path`.
+struct JR0;
+impl Build for JR0 {
+    type Config = NoConfig;
+    fn build(_: NoConfig) -> Result<Self, BuildError> {
+        Ok(Self)
+    }
+}
+impl Join for JR0 {
+    type Io<'a> = JoinR0Io<'a>;
+    fn on_path(&self, _: &Ctx, _: &JoinR0Io<'_>, _: JoinR0Io<'_>) -> Result<JoinStep, NodeError> {
+        Ok(JoinStep::Wait)
+    }
+}
+/// May continue before every path arrives.
+struct JE;
+impl Build for JE {
+    type Config = NoConfig;
+    fn build(_: NoConfig) -> Result<Self, BuildError> {
+        Ok(Self)
+    }
+}
+impl Join for JE {
+    type Io<'a> = Empty<'a>;
+    const DONE_EARLY: bool = true;
+    fn on_path(&self, _: &Ctx, _: &Empty<'_>, _: Empty<'_>) -> Result<JoinStep, NodeError> {
+        Ok(JoinStep::Done)
     }
 }
 struct E;
@@ -174,6 +207,8 @@ fn registry() -> Registry {
         .multi_branch::<Some2>("Some")
         .join::<J>("J")
         .join::<JW1>("JW1")
+        .join::<JR0>("JR0")
+        .join::<JE>("JE")
         .encode::<E>("E")
         .terminal::<T>("T")
         .build()
@@ -215,7 +250,7 @@ impl Kind {
     }
     fn reads(self) -> [bool; 2] {
         match self {
-            Kind::Step("R0") => [true, false],
+            Kind::Step("R0") | Kind::Join("JR0") => [true, false],
             Kind::Step("R1") => [false, true],
             _ => [false, false],
         }
@@ -293,7 +328,7 @@ fn graph() -> impl Strategy<Value = Graph> {
             3 => prop_oneof![Just("W0"), Just("W1"), Just("R0"), Just("R1"), Just("X0"), Just("N")].prop_map(Kind::Step),
             1 => Just(Kind::Branch),
             1 => Just(Kind::Multi),
-            2 => prop_oneof![Just("J"), Just("JW1")].prop_map(Kind::Join),
+            2 => prop_oneof![3 => Just("J"), 2 => Just("JW1"), 1 => Just("JR0"), 1 => Just("JE")].prop_map(Kind::Join),
         ];
         let middle = proptest::collection::vec(kind, n - 2);
         let parents = proptest::collection::vec(
@@ -375,6 +410,9 @@ struct Outcome {
     /// A join hit a conflict under `on_conflict = "error"`: the request
     /// fails, so reads after it may never run.
     failed: bool,
+    /// The choices describe no real run (a join done early on links that
+    /// sent nothing).
+    impossible: bool,
 }
 
 fn simulate(g: &Graph, choice: &BTreeMap<usize, Vec<usize>>, idom: &[Option<usize>]) -> Outcome {
@@ -395,11 +433,21 @@ fn simulate(g: &Graph, choice: &BTreeMap<usize, Vec<usize>>, idom: &[Option<usiz
             arrivals.push(Token { keys: [(false, 0), (false, 0)] });
         }
         let mut links_used = 0;
-        for &p in &g.parents[v] {
-            if sends(p, v) && !outputs[p].is_empty() {
+        let senders: Vec<usize> =
+            g.parents[v].iter().copied().filter(|&p| sends(p, v) && !outputs[p].is_empty()).collect();
+        // A join that may be done early continues on some of the paths that
+        // arrive: the ones `choice` names.
+        let early = g.kinds[v] == Kind::Join("JE");
+        for &p in &senders {
+            if !early || choice[&v].contains(&p) {
                 links_used += 1;
                 arrivals.extend(outputs[p].iter().cloned());
             }
+        }
+        if early && arrivals.is_empty() && !senders.is_empty() {
+            // The chosen links sent nothing: not a run that can happen.
+            out.impossible = true;
+            return out;
         }
         if arrivals.is_empty() {
             continue;
@@ -409,6 +457,20 @@ fn simulate(g: &Graph, choice: &BTreeMap<usize, Vec<usize>>, idom: &[Option<usiz
         if kind.is_join() {
             let Some(owner) = idom[v] else { continue };
             let Some(base) = outputs[owner].first().cloned() else { continue };
+            // A join's own reads, in `on_path`: each path's map, and `merged`,
+            // which is still the map where the paths parted.
+            for (key, reads) in kind.reads().into_iter().enumerate() {
+                if reads {
+                    for a in &arrivals {
+                        let seen = a.keys[key].0 && base.keys[key].0;
+                        if seen {
+                            out.present.insert((v, key))
+                        } else {
+                            out.missing.insert((v, key))
+                        };
+                    }
+                }
+            }
             let mut merged = base;
             let written = kind.effects().map(|e| e.is_some());
             for key in 0..2 {
@@ -472,6 +534,14 @@ fn choices(g: &Graph) -> Vec<BTreeMap<usize, Vec<usize>>> {
             Kind::Multi => (0..1u32 << kids.len())
                 .map(|mask| kids.iter().enumerate().filter(|(i, _)| mask & (1 << i) != 0).map(|(_, &k)| k).collect())
                 .collect(),
+            // Which incoming links' paths arrive before it is done: any
+            // non-empty set.
+            Kind::Join("JE") => {
+                let ps = &g.parents[v];
+                (1..1u32 << ps.len())
+                    .map(|mask| ps.iter().enumerate().filter(|(i, _)| mask & (1 << i) != 0).map(|(_, &p)| p).collect())
+                    .collect()
+            }
             _ => continue,
         };
         if options.is_empty() {
@@ -514,7 +584,8 @@ proptest! {
             Err(d) => d.0.iter().map(ToString::to_string).collect(),
         };
         let idom = g.idom();
-        let outcomes: Vec<Outcome> = choices(&g).iter().map(|c| simulate(&g, c, &idom)).collect();
+        let outcomes: Vec<Outcome> =
+            choices(&g).iter().map(|c| simulate(&g, c, &idom)).filter(|o| !o.impossible).collect();
 
         // Where paths meet: rejected exactly where two can arrive.
         let flagged: BTreeSet<usize> = errors
@@ -526,7 +597,9 @@ proptest! {
         prop_assert_eq!(&flagged, &concurrent, "meeting rule vs brute force\n{}\n{:?}", text, errors);
 
         // The data check runs only once the shape is valid.
-        let shape_ok = errors.iter().all(|m| m.contains("is not written upstream on every path"));
+        let shape_ok = errors
+            .iter()
+            .all(|m| m.contains("is not written upstream on every path") || m.contains("before the paths are merged"));
         if std::env::var_os("RULES_WHY").is_some() {
             for m in errors.iter().filter(|m| !m.contains("is not written upstream")) {
                 let m = m.split(": ").nth(1).unwrap_or(m);

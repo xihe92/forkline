@@ -38,6 +38,12 @@ reply. `graphs.rs` also compares the map every step saw, detached paths
 included. Extra leaf steps that only record what they see are added under
 most nodes, so a wrong map anywhere shows, not only in the reply.
 
+`promises.rs`, beside them, checks the promise the plan checks make, that a
+node declaring a key `in` finds it, against module code that does what the
+API allows: a join that returns `Done`, that reads in `on_path`, that declares
+`out` and doesn't write; a step that fails on a detached path, or returns
+without a key it declared `out`.
+
 ## The plan checks against brute force
 
 `crates/forkline-plan/tests/rules.rs` generates plan graphs and simulates
@@ -78,6 +84,7 @@ extended until it fails.
 | `semantics.rs` | 11 | 11 | |
 | `graphs.rs` | 16 | 14 | 2 that change speed only: always saving a base at a fork, always copying a value before a change |
 | `rules.rs` with `compile.rs` | 20 | 20 | |
+| `promises.rs` and the others, undoing each fix for module code | 7 | 7 | |
 
 Some broken copies need rare shapes to show. The generators are tuned to
 produce them: plans are repaired toward valid shapes, and half of them link
@@ -106,9 +113,18 @@ runs the default counts. The nightly run uses 100 times as many plans for
   inside another branch's arm was rejected, though only one path can arrive.
 - **The book** said a join after a multibranch that chose nothing continues
   at once. It doesn't run at all; its path ends there.
-
-None of these needed a change to the engine's scheduler. Its join and frame
-bookkeeping matched the model on every plan generated.
+- **Module code the models didn't produce.** The model tests above only
+  generated well-behaved modules, so they couldn't see what other modules
+  could do: write into a join's `path` view (now a compile error), return
+  `Done` (now declared with `DONE_EARLY`, and checked), read keys in
+  `on_path` before the merge (now checked against what `on_path` sees),
+  declare `out` and not write (now a module error), or fail on a detached
+  path before a join (the join now doesn't run). And `Done` cancelled paths
+  that also led elsewhere; now only paths that lead to the join alone. The
+  brute-force test now generates early joins and joins that read keys.
+- **The nested model** itself was wrong for a fork whose other arms are all
+  detached: it took the outer fork as the join's owner. It showed only with
+  more cases than CI runs on each push.
 
 ## Running them longer
 
@@ -124,9 +140,10 @@ first.
 
 ## What isn't covered this way
 
-- Timeouts, deadlines and cancellation: `JoinStep::Done` joins, request
-  deadlines and cancelled paths are tested with ordinary tests, not against
-  the model.
+- Timeouts, deadlines and cancellation: request deadlines, cancelled paths
+  and what `JoinStep::Done` cancels are tested with ordinary tests, not
+  against the model; the plan checks' handling of joins that may be done
+  early is brute-forced by `rules.rs`.
 - Panics in modules, and subplans: ordinary tests only.
 - Services (retries, circuit breakers, rate limits) and the server: their own
   tests, load tests, soaks, fuzzing and HTTP/2 conformance (see

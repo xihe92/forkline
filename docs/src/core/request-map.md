@@ -31,11 +31,11 @@ per key. The access word decides what the module may do with each key:
 | --- | --- | --- |
 | `in` | `key()` returns `Option<&T>` | Written upstream on every path that reaches the node |
 | `opt` | `key()` returns `Option<&T>` | None: the key may be absent |
-| `out` | `set_key(value)` | None |
-| `inout` | `key()`, `set_key(value)`, `key_mut()` returns `Option<&mut T>`, `key_or_default()` the same after storing `T::default()` if the key is absent | None |
+| `out` | `set_key(value)` | None. The module must leave the key in the map: the engine fails it if it returns without it |
+| `inout` | `key()`, `set_key(value)`, `key_mut()` returns `Option<&mut T>`, `key_or_default()` the same after storing `T::default()` if the key is absent | None. Like `out`, the module must leave the key in the map |
 | `unset` | `unset_key()` | None; downstream nodes can't rely on the key |
 | `optunset` | `key()` and `unset_key()` | As `opt`, then as `unset`: the key may be absent, and downstream nodes can't rely on it |
-| `outunset` | `set_key(value)` and `unset_key()` | None; downstream nodes can't rely on the key, since it may be removed |
+| `outunset` | `set_key(value)` and `unset_key()` | None; downstream nodes can't rely on the key, since it may be removed. Also the word for a key a module writes only sometimes |
 | `inoutunset` | every `inout` method and `unset_key()` | None; downstream nodes can't rely on the key, since it may be removed |
 
 The words ending in `unset` add removal to the word before it. `outunset` suits

@@ -116,9 +116,12 @@ Data rules:
   that brings it is sure to arrive, and under `on_conflict = "drop"` no two
   paths may change it through different nodes; after a branch, it must be
   there whichever arm runs; after a multibranch, whichever set of arms runs
-  (with no arm, the join doesn't run). At a node that isn't a join, only one
-  path arrives, so the key must be there on every link. The terminal is
-  exempt: it can run after a failure anywhere.
+  (with no arm, the join doesn't run). After a join that may be done early
+  (`DONE_EARLY`), a key must be on every incoming link. At a node that isn't
+  a join, only one path arrives, so the key must be there on every link. A
+  join's own `in` keys are read before the merge, so they must be on every
+  incoming link and where the paths parted. The terminal is exempt: it can
+  run after a failure anywhere.
 
   The check is exact for most plans. In a few it rejects a read that is
   always fine, because telling needs knowing which arm a branch took past

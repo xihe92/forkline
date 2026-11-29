@@ -233,7 +233,7 @@ impl Build for Rejoin {
 
 impl Join for Rejoin {
     type Io<'a> = Empty<'a>;
-    fn on_path(&self, _cx: &Ctx, _path: Empty<'_>, _merged: Empty<'_>) -> Result<JoinStep, NodeError> {
+    fn on_path(&self, _cx: &Ctx, _path: &Empty<'_>, _merged: Empty<'_>) -> Result<JoinStep, NodeError> {
         Ok(JoinStep::Wait)
     }
 }
@@ -336,7 +336,7 @@ impl Build for Receipts {
 
 impl Join for Receipts {
     type Io<'a> = ReceiptsIo<'a>;
-    fn on_path(&self, _cx: &Ctx, path: ReceiptsIo<'_>, mut merged: ReceiptsIo<'_>) -> Result<JoinStep, NodeError> {
+    fn on_path(&self, _cx: &Ctx, path: &ReceiptsIo<'_>, mut merged: ReceiptsIo<'_>) -> Result<JoinStep, NodeError> {
         if let Some(all) = merged.receipts_or_default() {
             all.extend(path.receipt().cloned());
             all.sort(); // paths arrive in any order

@@ -277,7 +277,7 @@ impl Build for Total {
 
 impl Join for Total {
     type Io<'a> = TotalIo<'a>;
-    fn on_path(&self, _cx: &Ctx, path: TotalIo<'_>, mut merged: TotalIo<'_>) -> Result<JoinStep, NodeError> {
+    fn on_path(&self, _cx: &Ctx, path: &TotalIo<'_>, mut merged: TotalIo<'_>) -> Result<JoinStep, NodeError> {
         let add = path.subtotal_cents().copied().unwrap_or(0) + path.shipping_cents().copied().unwrap_or(0);
         if let Some(total) = merged.total_cents_or_default() {
             *total += add;

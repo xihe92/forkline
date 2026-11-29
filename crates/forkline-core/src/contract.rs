@@ -8,7 +8,30 @@ use std::any::TypeId;
 use std::fmt;
 use std::marker::PhantomData;
 
+use crate::error::{ErrorKind, NodeError};
 use crate::map::{RequestMap, Slot};
+
+/// The first key `contract` promises to leave in the map
+/// ([`Access::promises`]) that `map` doesn't hold, once the module has
+/// returned. `slots` are the node's slots, in contract order.
+pub fn unkept_promise(contract: &'static [KeySpec], map: &RequestMap, slots: &[Slot]) -> Option<&'static KeySpec> {
+    contract
+        .iter()
+        .zip(slots)
+        .find(|(spec, slot)| spec.access.promises() && !map.contains(**slot))
+        .map(|(spec, _)| spec)
+}
+
+/// The error for a module that returned without a key it promised.
+pub fn unkept_promise_error(spec: &KeySpec) -> NodeError {
+    NodeError::new(
+        ErrorKind::Module,
+        format!(
+            "declares `{} {}` but returned without it (declare it `outunset` if it may not write it)",
+            spec.access, spec.name
+        ),
+    )
+}
 
 /// How a module uses a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -17,9 +40,10 @@ pub enum Access {
     In,
     /// Read only if present; not required upstream.
     Opt,
-    /// Written only.
+    /// Written: the module must leave the key in the map, and the engine
+    /// fails it if it returns without it.
     Out,
-    /// Read and written.
+    /// Read and written; like `Out`, it must leave the key in the map.
     InOut,
     /// Removed from the map.
     Unset,
@@ -34,6 +58,12 @@ pub enum Access {
 }
 
 impl Access {
+    /// True when the module must leave the key in the map: `out` and `inout`.
+    /// The plan checks rely on it downstream, and the engine enforces it.
+    pub fn promises(self) -> bool {
+        matches!(self, Access::Out | Access::InOut)
+    }
+
     /// True when the module may read the key.
     pub fn reads(self) -> bool {
         matches!(self, Access::In | Access::Opt | Access::InOut | Access::OptUnset | Access::InOutUnset)

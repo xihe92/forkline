@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc d2a4a209f9c58cbaa1e7344ea274843ddfe57a6947e19e770eb21651c1c74af1 # shrinks to sp = Par { fork: Work { ops: [], fail: false, delay_ms: 0 }, arms: [(Par { fork: Work { ops: [(3, Set)], fail: false, delay_ms: 0 }, arms: [(Leaf(Work { ops: [(3, Set)], fail: false, delay_ms: 0 }), false), (Leaf(Work { ops: [], fail: false, delay_ms: 0 }), false)], spawn: false, writes: None, straight_on: true }, false), (Leaf(Work { ops: [], fail: false, delay_ms: 0 }), true)], spawn: false, writes: None, straight_on: false }, drop = false

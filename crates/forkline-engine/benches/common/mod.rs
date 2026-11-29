@@ -84,7 +84,7 @@ impl Build for Pass {
 }
 impl Join for Pass {
     type Io<'a> = Empty<'a>;
-    fn on_path(&self, _: &Ctx, _: Empty<'_>, _: Empty<'_>) -> Result<JoinStep, NodeError> {
+    fn on_path(&self, _: &Ctx, _: &Empty<'_>, _: Empty<'_>) -> Result<JoinStep, NodeError> {
         Ok(JoinStep::Wait)
     }
 }

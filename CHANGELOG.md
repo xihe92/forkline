@@ -295,6 +295,30 @@ see "Before 1.0.0" for what remains.
   (with no arm chosen, the join doesn't run) and joins fed twice by one write.
   A node that isn't a join, where only one path arrives, needs the key on
   every incoming link.
+- Five more ways module code could break the promise that an `in` key is
+  there, each in a plan the checks accepted (`crates/forkline-engine/tests/promises.rs`):
+  - **Breaking:** `Join::on_path` takes the path's view by shared reference,
+    `path: &FooIo<'_>`. A join that wrote into the path's view, instead of
+    `merged`, made each arrival's write a separate change: every request
+    failed with `merge_conflict`, or under `"drop"` lost the key. It no
+    longer compiles.
+  - **Breaking:** a join that may return `JoinStep::Done` sets
+    `const DONE_EARLY: bool = true`; the engine fails one that returns `Done`
+    without it. The plan checks counted on every path arriving, so a key
+    written on a path the join continued without was missing downstream; they
+    now count only keys every path brings after such a join.
+  - `Done` cancelled every running path that could reach the join, including
+    paths that also led elsewhere, so another join lost what they brought.
+    It now cancels only the paths that lead to this join alone.
+  - A join's own `in` keys were checked against the merged result, but
+    `on_path` runs before the merge. They must now be on every incoming link
+    and where the paths parted.
+  - A failure on a detached path ended that path only, so a detached join
+    after it fired without it. It now stops every join the failed path could
+    have reached.
+  - **Breaking:** a module that declares a key `out` or `inout` and returns
+    without it fails (`ErrorKind::Module`), in the engine and the testkit.
+    Declare a key written only sometimes `outunset`.
 - An ordinary node fed by two arms of a branch nested inside another
   branch's arm was rejected as a place two paths meet, though only one path
   can arrive.

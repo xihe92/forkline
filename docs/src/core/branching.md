@@ -151,10 +151,26 @@ channel is a line in the plan.
 ## Joins
 
 A join's `on_path` is called once for each path that reaches it, one at a
-time, in the order the paths finish. It gets two views of the map: `path`, the
-arriving path's values, and `merged`, the result so far. It returns
-`JoinStep::Wait` to wait for more paths, or `JoinStep::Done` to continue at
-once and cancel the paths still on their way (useful for "first answer wins").
+time, in the order the paths finish, and before the paths are merged. It gets
+two views of the map:
+
+- `path`, read only: the arriving path's map;
+- `merged`: the map where the paths parted, plus whatever this join has
+  written into it. The paths' own values are not in it yet; the engine merges
+  them after the last call, and the node after the join sees the result.
+
+So a key the join declares `in` must be in every path's map and in the map
+where the paths parted, which in practice means written before the fork; the
+plan checks report it otherwise. A join that combines what the paths bring
+reads each from `path`, as `opt`, and writes the result into `merged`.
+
+`on_path` returns `JoinStep::Wait` to wait for more paths, or
+`JoinStep::Done` to continue at once (useful for "first answer wins"). Only a
+join whose type sets `const DONE_EARLY: bool = true` may return `Done`; the
+engine fails one that doesn't. The plan checks then count only keys every
+path brings, since the join may continue without some of them. `Done`
+cancels the paths that lead only to this join; a path that also goes
+somewhere else goes on, and if it reaches the join later it is discarded.
 
 ```rust
 {{#include ../../snippets/src/lib.rs:join}}
@@ -187,8 +203,11 @@ A path that can't reach the encode node, such as a node with no children that
 records an audit entry, is detached. It runs with the rest of the request, but
 the reply doesn't wait for it: when the encode node runs, the reply goes out and
 detached paths continue on a separate task until they finish or the request's
-deadline passes. Their failures are logged, not returned. At shutdown, the
-server gives them what is left of the drain timeout.
+deadline passes. Their failures are logged, not returned. A failure ends its
+path, and every join that path could have reached won't run, nor anything
+after it, since it would merge without what the failed path was bringing;
+other detached paths go on. At shutdown, the server gives them what is left
+of the drain timeout.
 
 ## See also
 

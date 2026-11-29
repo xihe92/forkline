@@ -19,9 +19,10 @@ use tokio::time::Instant;
 
 interface! {
     #[forkline(crate = forkline_core)]
+    /// `Write` writes only the keys a test configures, so none is promised.
     pub struct KeysOut {
-        out a: i64, out e: i64, out f: i64, out g: i64,
-        out k: i64, out m: i64, out n: i64, out p: i64,
+        outunset a: i64, outunset e: i64, outunset f: i64, outunset g: i64,
+        outunset k: i64, outunset m: i64, outunset n: i64, outunset p: i64,
     }
 }
 interface! {
@@ -187,7 +188,7 @@ impl Build for SumA {
 }
 impl Join for SumA {
     type Io<'a> = SumIo<'a>;
-    fn on_path(&self, _: &Ctx, path: SumIo<'_>, mut merged: SumIo<'_>) -> Result<JoinStep, NodeError> {
+    fn on_path(&self, _: &Ctx, path: &SumIo<'_>, mut merged: SumIo<'_>) -> Result<JoinStep, NodeError> {
         let seen = merged.joined().copied().unwrap_or(0);
         let a = path.a().copied().unwrap_or(0);
         if seen == 0 {
@@ -209,7 +210,7 @@ impl Build for Pass {
 }
 impl Join for Pass {
     type Io<'a> = Empty<'a>;
-    fn on_path(&self, _: &Ctx, _: Empty<'_>, _: Empty<'_>) -> Result<JoinStep, NodeError> {
+    fn on_path(&self, _: &Ctx, _: &Empty<'_>, _: Empty<'_>) -> Result<JoinStep, NodeError> {
         Ok(JoinStep::Wait)
     }
 }
@@ -224,7 +225,8 @@ impl Build for First {
 }
 impl Join for First {
     type Io<'a> = Empty<'a>;
-    fn on_path(&self, _: &Ctx, _: Empty<'_>, _: Empty<'_>) -> Result<JoinStep, NodeError> {
+    const DONE_EARLY: bool = true;
+    fn on_path(&self, _: &Ctx, _: &Empty<'_>, _: Empty<'_>) -> Result<JoinStep, NodeError> {
         Ok(JoinStep::Done)
     }
 }
@@ -296,7 +298,7 @@ impl Build for FaultyJoin {
 }
 impl Join for FaultyJoin {
     type Io<'a> = Empty<'a>;
-    fn on_path(&self, _: &Ctx, _: Empty<'_>, _: Empty<'_>) -> Result<JoinStep, NodeError> {
+    fn on_path(&self, _: &Ctx, _: &Empty<'_>, _: Empty<'_>) -> Result<JoinStep, NodeError> {
         assert!(!self.0.panic, "join boom");
         if self.0.fail {
             return Err(NodeError::msg("join refused"));

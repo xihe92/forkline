@@ -133,7 +133,7 @@ impl Build for J {
 }
 impl Join for J {
     type Io<'a> = forkline_core::Empty<'a>;
-    fn on_path(&self, _: &Ctx, _: Self::Io<'_>, _: Self::Io<'_>) -> Result<JoinStep, NodeError> {
+    fn on_path(&self, _: &Ctx, _: &Self::Io<'_>, _: Self::Io<'_>) -> Result<JoinStep, NodeError> {
         Ok(JoinStep::Wait)
     }
 }
@@ -492,6 +492,45 @@ impl Module for Clear {
     }
 }
 
+interface! {
+    #[forkline(crate = forkline_core)]
+    pub struct JoinReadsIo {
+        in result_text: String,
+    }
+}
+
+/// A join that reads `result_text` in `on_path`.
+struct JoinReads;
+impl Build for JoinReads {
+    type Config = NoConfig;
+    fn build(_: NoConfig) -> Result<Self, BuildError> {
+        Ok(JoinReads)
+    }
+}
+impl Join for JoinReads {
+    type Io<'a> = JoinReadsIo<'a>;
+    fn on_path(&self, _: &Ctx, path: &JoinReadsIo<'_>, _: JoinReadsIo<'_>) -> Result<JoinStep, NodeError> {
+        let _ = path.result_text();
+        Ok(JoinStep::Wait)
+    }
+}
+
+/// First answer wins.
+struct First;
+impl Build for First {
+    type Config = NoConfig;
+    fn build(_: NoConfig) -> Result<Self, BuildError> {
+        Ok(First)
+    }
+}
+impl Join for First {
+    type Io<'a> = Empty<'a>;
+    const DONE_EARLY: bool = true;
+    fn on_path(&self, _: &Ctx, _: &Empty<'_>, _: Empty<'_>) -> Result<JoinStep, NodeError> {
+        Ok(JoinStep::Done)
+    }
+}
+
 fn flow_registry() -> Registry {
     Registry::builder()
         .decode::<Dec>("Dec")
@@ -504,6 +543,8 @@ fn flow_registry() -> Registry {
         .branch::<Pick>("Pick")
         .multi_branch::<Both>("Both")
         .join::<J>("J")
+        .join::<JoinReads>("JoinReads")
+        .join::<First>("First")
         .encode::<Enc>("Enc")
         .terminal::<Err0>("Err")
         .build()
@@ -785,6 +826,42 @@ fn a_key_dropped_inside_a_fork_arm_is_a_change_the_outer_join_takes() {
     assert!(e[0].contains("node `encode`: reads `result_text`"), "{e:?}");
     // Under "error" the conflict fails the request instead.
     assert!(flow_errors(links, nodes).is_empty());
+}
+
+#[test]
+fn a_joins_own_reads_are_checked_before_the_merge() {
+    // `on_path` sees each path's map, and the map at the fork: `result_text`,
+    // written on one path only, isn't there on `n`'s arrival.
+    let e = flow_errors(
+        r#""decode -> w", "decode -> n", "w -> j", "n -> j", "j -> encode""#,
+        "w = { module = \"Work\" }\nn = { module = \"Noop\" }\nj = { module = \"JoinReads\" }",
+    );
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(e[0].contains("node `j`: reads `result_text`"), "{e:?}");
+    assert!(e[0].contains("before the paths are merged"), "{e:?}");
+    assert!(e[0].contains("the path through `n` doesn't have it"), "{e:?}");
+    // Written before the fork, it is in every path's map and in the fork's.
+    let e = flow_errors(
+        r#""decode -> w", "w -> a", "w -> b", "a -> j", "b -> j", "j -> encode""#,
+        "w = { module = \"Work\" }\na = { module = \"Noop\" }\nb = { module = \"Noop\" }\nj = { module = \"JoinReads\" }",
+    );
+    assert!(e.is_empty(), "{e:?}");
+}
+
+#[test]
+fn after_a_join_that_may_be_done_early_a_key_must_be_on_every_path() {
+    // `first` may continue on `n`'s path alone.
+    let links = r#""decode -> w", "decode -> n", "w -> j", "n -> j", "j -> encode""#;
+    let e = flow_errors(links, "w = { module = \"Work\" }\nn = { module = \"Noop\" }\nj = { module = \"First\" }");
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(e[0].contains("node `encode`: reads `result_text`"), "{e:?}");
+    // The same plan with a join that waits for every path is fine.
+    assert!(
+        flow_errors(links, "w = { module = \"Work\" }\nn = { module = \"Noop\" }\nj = { module = \"J\" }").is_empty()
+    );
+    // Every path writes it: fine either way.
+    let e = flow_errors(links, "w = { module = \"Work\" }\nn = { module = \"Work\" }\nj = { module = \"First\" }");
+    assert!(e.is_empty(), "{e:?}");
 }
 
 #[test]

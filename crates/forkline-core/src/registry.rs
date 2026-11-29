@@ -116,6 +116,7 @@ pub struct RegistryEntry {
     kind: NodeKind,
     contract: &'static [KeySpec],
     type_name: &'static str,
+    done_early: bool,
     factory: Factory,
 }
 
@@ -133,6 +134,12 @@ impl RegistryEntry {
     /// The module's data contract.
     pub fn contract(&self) -> &'static [KeySpec] {
         self.contract
+    }
+
+    /// For a join, whether it may continue before every path arrives
+    /// ([`Join::DONE_EARLY`]); `false` for every other kind.
+    pub fn done_early(&self) -> bool {
+        self.done_early
     }
 
     /// The Rust type behind the name.
@@ -232,8 +239,14 @@ impl RegistryBuilder {
         contract: &'static [KeySpec],
         factory: Factory,
     ) -> Self {
-        let entry =
-            RegistryEntry { name: name.clone(), kind, contract, type_name: std::any::type_name::<T>(), factory };
+        let entry = RegistryEntry {
+            name: name.clone(),
+            kind,
+            contract,
+            type_name: std::any::type_name::<T>(),
+            done_early: false,
+            factory,
+        };
         if self.entries.insert(name.clone(), entry).is_some() {
             self.duplicates.insert(name);
         }
@@ -264,12 +277,23 @@ impl RegistryBuilder {
         MultiBranch,
         MultiBranch
     );
-    register_fn!(
-        /// Register a [`Join`] module.
-        join,
-        Join,
-        Join
-    );
+    /// Register a [`Join`] module.
+    pub fn join<T: Join>(self, name: impl Into<String>) -> Self {
+        let name = name.into();
+        let mut this = self.insert::<T>(
+            name.clone(),
+            NodeKind::Join,
+            <T::Io<'static> as Interface<'static>>::CONTRACT,
+            Box::new(|config, cx| {
+                let module = T::build_with(parse_config::<T::Config>(config)?, cx)?;
+                Ok(NodeImpl::Join(Arc::new(module)))
+            }),
+        );
+        if let Some(entry) = this.entries.get_mut(&name) {
+            entry.done_early = T::DONE_EARLY;
+        }
+        this
+    }
     register_fn!(
         /// Register an [`Encode`] module.
         encode,

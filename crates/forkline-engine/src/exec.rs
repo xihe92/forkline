@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use forkline_core::node::BoxFuture;
-use forkline_core::{Ctx, ErrorKind, FixedBitSet, NodeError, NodeImpl, NodeKind, PlanError, Reply, RequestMap};
+use forkline_core::{
+    Ctx, ErrorKind, FixedBitSet, NodeError, NodeImpl, NodeKind, PlanError, Reply, RequestMap, unkept_promise_error,
+};
 use forkline_plan::{NodeId, OnConflict};
 use futures_util::FutureExt;
 use futures_util::stream::{FuturesUnordered, StreamExt};
@@ -192,6 +194,15 @@ async fn segment(
             plan.slow.check(took, &plan, id);
         }
         plan.metrics.node(id, took);
+        // `out` and `inout` keys are a promise the plan checks rely on
+        // downstream. (Nothing comes after the encode node.)
+        if matches!(step, Ok(Step::Next | Step::Labels(_)))
+            && let Some(spec) = plan.unkept_promise(id, &map)
+        {
+            let e = unkept_promise_error(spec);
+            count_error(&plan, &node.name, e.kind());
+            return SegEnd::Failed { node: id, error: PlanError::from_node(node.name.clone(), &e), map };
+        }
         let next = match step {
             Err(e) => {
                 count_error(&plan, &node.name, e.kind());
@@ -270,6 +281,8 @@ struct Run {
     next_segment: u64,
     reply: Option<Reply>,
     replied: bool,
+    /// Joins a failed detached path could reach: they never fire.
+    stopped: FixedBitSet,
 }
 
 impl Run {
@@ -285,6 +298,8 @@ impl Run {
             next_segment: 0,
             reply: None,
             replied: false,
+            // Allocated only if a detached path fails.
+            stopped: FixedBitSet::new(),
         }
     }
 
@@ -390,6 +405,10 @@ impl Run {
             tracing::debug!(join = %node.name, "path arrived after the join fired; discarded");
             return Ok(());
         }
+        if self.stopped.contains(join) {
+            tracing::debug!(join = %node.name, "path arrived at a join a failed path could reach; discarded");
+            return Ok(());
+        }
         let Some(owner) = plan.owner.get(join).copied().flatten() else {
             return self.fail_at(join, ErrorKind::Internal, "join has no owning divergence point".into(), map);
         };
@@ -430,13 +449,20 @@ impl Run {
                 self.failure(join, error, map)
             }
             Ok(step) => {
+                if step == forkline_core::JoinStep::Done && !module.dyn_done_early() {
+                    let message = "returned JoinStep::Done, but its type doesn't set `Join::DONE_EARLY = true`; \
+                                   the plan checks counted on every path arriving";
+                    return self.fail_at(join, ErrorKind::Module, message.to_owned(), map);
+                }
                 if let Some(state) = self.joins.get_mut(&join) {
                     state.arrivals.push(map);
                 }
                 if step == forkline_core::JoinStep::Done {
-                    // Cancel every running path that can still reach this join.
+                    // Cancel the running paths that only lead here. A path that
+                    // can also go elsewhere goes on; if it reaches this join
+                    // later, it is discarded.
                     for info in self.segments.values() {
-                        if plan.reaches(info.start, join) {
+                        if plan.only_to.get(join).is_some_and(|only| only.contains(info.start)) {
                             info.cancel.cancel();
                         }
                     }
@@ -473,6 +499,10 @@ impl Run {
                 return self.fail_at(join, ErrorKind::MergeConflict, message, merged);
             }
         }
+        if let Some(spec) = plan.unkept_promise(join, &merged) {
+            let error = PlanError::from_node(name, &unkept_promise_error(spec));
+            return self.failure(join, error, merged);
+        }
         let children: Vec<NodeId> =
             plan.compiled.node(join).map(|n| n.children.iter().map(|e| e.to).collect()).unwrap_or_default();
         self.continue_from(join, merged, stack, children)
@@ -483,12 +513,13 @@ impl Run {
         loop {
             let plan = &self.plan;
             let ready = self.joins.iter().find_map(|(&j, state)| {
-                if state.fired || state.arrivals.is_empty() {
+                if state.fired || state.arrivals.is_empty() || self.stopped.contains(j) {
                     return None;
                 }
                 let segment_can_reach = self.segments.values().any(|s| s.start == j || plan.reaches(s.start, j));
-                let join_can_reach =
-                    self.joins.iter().any(|(&k, o)| k != j && !o.fired && !o.arrivals.is_empty() && plan.reaches(k, j));
+                let join_can_reach = self.joins.iter().any(|(&k, o)| {
+                    k != j && !o.fired && !o.arrivals.is_empty() && !self.stopped.contains(k) && plan.reaches(k, j)
+                });
                 (!segment_can_reach && !join_can_reach).then_some(j)
             });
             match ready {
@@ -502,6 +533,18 @@ impl Run {
     fn failure(&mut self, node: NodeId, error: PlanError, map: RequestMap) -> Result<(), Failure> {
         if self.replied || !self.plan.leads_to_encode(node) {
             tracing::warn!(kind = %error.kind, node = %error.node, message = %error.message, "detached path failed");
+            // The joins this path could reach would merge without it: stop
+            // them, so nothing after them runs missing what it would have
+            // brought. Other detached paths go on.
+            let plan = self.plan.clone();
+            self.stopped.grow(plan.compiled.nodes.len());
+            for j in 0..plan.compiled.nodes.len() {
+                if (j == node || plan.reaches(node, j))
+                    && plan.compiled.node(j).is_some_and(|n| n.kind() == NodeKind::Join)
+                {
+                    self.stopped.insert(j);
+                }
+            }
             return Ok(());
         }
         Err((error, map))

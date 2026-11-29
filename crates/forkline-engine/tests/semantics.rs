@@ -156,7 +156,7 @@ impl Build for MergeJoin {
 }
 impl Join for MergeJoin {
     type Io<'a> = Keys<'a>;
-    fn on_path(&self, _: &Ctx, _: Keys<'_>, mut merged: Keys<'_>) -> Result<JoinStep, NodeError> {
+    fn on_path(&self, _: &Ctx, _: &Keys<'_>, mut merged: Keys<'_>) -> Result<JoinStep, NodeError> {
         if let Some(key) = self.0.writes {
             apply(&mut merged, key, Op::Set, self.0.id);
         }
@@ -503,8 +503,12 @@ impl Builder {
                 let start = [(fork_node.clone(), None)];
                 let mut exits = Vec::new();
                 let mut arrivals = Vec::new();
+                // An inner fork's paths may go straight on to this fork's join
+                // only if two or more arms reach it; otherwise every path there
+                // comes through that inner fork, which then owns the join.
+                let reaching = arms.iter().filter(|(_, detached)| !detached).count();
                 for (arm, detached) in arms {
-                    let (e, t) = self.build(arm, &start, base.clone(), reaches && !detached, true);
+                    let (e, t) = self.build(arm, &start, base.clone(), reaches && !detached, reaching >= 2);
                     if !detached {
                         exits.extend(e);
                         arrivals.extend(t);

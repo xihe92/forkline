@@ -130,7 +130,8 @@ impl Build for SumJoin {
 }
 impl Join for SumJoin {
     type Io<'a> = SumIo<'a>;
-    fn on_path(&self, _: &Ctx, path: SumIo<'_>, mut merged: SumIo<'_>) -> Result<JoinStep, NodeError> {
+    const DONE_EARLY: bool = true;
+    fn on_path(&self, _: &Ctx, path: &SumIo<'_>, mut merged: SumIo<'_>) -> Result<JoinStep, NodeError> {
         let seen = merged.joined().copied().unwrap_or(0);
         let a = path.a().copied().unwrap_or(0);
         if seen == 0 {

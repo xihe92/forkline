@@ -19,8 +19,9 @@
 //! key the join wrote keeps its value, a key no path changed since the owner
 //! keeps the owner's, a key the arriving paths changed to the same change or
 //! all removed takes that, and anything else is a conflict. A failure, or a
-//! conflict under "error", fails the request if the node can reach the reply,
-//! and otherwise only ends that path.
+//! conflict under "error", fails the request if the node can reach the reply;
+//! otherwise it ends that path and stops every join it could reach, which
+//! then never fires.
 //!
 //! `GRAPH_CASES` sets the number of graphs (default 1,500; about two thirds
 //! pass the plan checks and run); `GRAPH_WHY` prints why the others were
@@ -156,7 +157,7 @@ impl Build for MergeJoin {
 }
 impl Join for MergeJoin {
     type Io<'a> = Keys<'a>;
-    fn on_path(&self, _: &Ctx, _: Keys<'_>, mut merged: Keys<'_>) -> Result<JoinStep, NodeError> {
+    fn on_path(&self, _: &Ctx, _: &Keys<'_>, mut merged: Keys<'_>) -> Result<JoinStep, NodeError> {
         match self.0.writes {
             Some(0) => merged.set_k0(vec![self.0.id]),
             Some(1) => merged.set_k1(vec![self.0.id]),
@@ -480,6 +481,28 @@ fn model(g: &Graph) -> (Result<String, ()>, Vec<String>) {
     let mut since = vec![0u64; n];
     let seq = std::cell::Cell::new(0u64);
     let mut failed = false;
+    // Joins a failed detached path could reach: they never fire.
+    let mut stopped = vec![false; n];
+    let reach = |from: usize| -> Vec<usize> {
+        let mut seen = vec![false; n];
+        let mut stack = vec![from];
+        while let Some(x) = stack.pop() {
+            for c in g.children(x) {
+                if !seen[c] {
+                    seen[c] = true;
+                    stack.push(c);
+                }
+            }
+        }
+        (0..n).filter(|&x| seen[x]).collect()
+    };
+    let stop_after = |v: usize, stopped: &mut Vec<bool>| {
+        for j in std::iter::once(v).chain(reach(v)) {
+            if matches!(g.kinds[j], Kind::Join(_)) {
+                stopped[j] = true;
+            }
+        }
+    };
     let mut reply = None;
     let mut log = Vec::new();
     let change = || {
@@ -506,6 +529,9 @@ fn model(g: &Graph) -> (Result<String, ()>, Vec<String>) {
                         log.push(format!("s{v}:{}", t.show()));
                         if *fail {
                             failed |= reaches[v];
+                            if !reaches[v] {
+                                stop_after(v, &mut stopped);
+                            }
                             continue;
                         }
                         for &(key, op) in ops {
@@ -523,6 +549,7 @@ fn model(g: &Graph) -> (Result<String, ()>, Vec<String>) {
                         outputs[v].push(t);
                     }
                 }
+                Kind::Join(_) if stopped[v] => {}
                 Kind::Join(writes) => {
                     let owner = idom[v].unwrap();
                     let mut merged = outputs[owner][0].clone();
@@ -546,6 +573,9 @@ fn model(g: &Graph) -> (Result<String, ()>, Vec<String>) {
                             merged.keys[key] = Val { contents: None, change: change() };
                         } else {
                             failed |= reaches[v];
+                            if !reaches[v] {
+                                stop_after(v, &mut stopped);
+                            }
                             ok = false;
                             break;
                         }

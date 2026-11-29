@@ -40,7 +40,7 @@ the request's task while waiting.
 | `Module` | `async call(cx, io)` | Anywhere between root and encode | Reads and writes the map; may await |
 | `Branch` | `choose(cx, io)` | Where a plan branches | The label of the one child to run |
 | `MultiBranch` | `choose(cx, io)` | Where a plan branches | The labels of any number of children to run |
-| `Join` | `on_path(cx, path, merged)` | Where paths meet, once per arriving path | `JoinStep::Wait`, or `Done` to stop waiting |
+| `Join` | `on_path(cx, &path, merged)` | Where paths meet, once per arriving path, before the merge | `JoinStep::Wait`, or `Done` to stop waiting (with `DONE_EARLY`) |
 | `Encode` | `encode(cx, io)` | Once, at the end | The `Reply` |
 | `Terminal` | `respond(cx, io, error)` | When the plan fails | The error `Reply` |
 

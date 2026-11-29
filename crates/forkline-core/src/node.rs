@@ -169,19 +169,33 @@ pub trait MultiBranch: Build {
 pub enum JoinStep {
     /// Keep waiting for the remaining paths.
     Wait,
-    /// Continue now; paths still running are cancelled.
+    /// Continue now; paths still running are cancelled. Only a join whose
+    /// type sets [`Join::DONE_EARLY`] may return it.
     Done,
 }
 
 /// Merges the paths of a fork back together.
 ///
-/// Called once per arriving path, serially, so it needs no locks.
+/// `on_path` is called once per arriving path, serially, so it needs no
+/// locks. It runs before the paths are merged: `path` is the arriving path's
+/// map, read only, and `merged` is the map where the paths parted plus what
+/// this join wrote into it. The engine merges the paths after the last call;
+/// the node after the join sees the result.
+///
+/// A join can't write into the path's view: `path` is a shared reference, and
+/// every method that changes a key takes `&mut self`, so such a write doesn't
+/// compile (shown in the `forkline` crate's documentation).
 pub trait Join: Build {
     /// The keys this node reads and writes.
     type Io<'a>: Interface<'a>;
 
+    /// Whether `on_path` may return [`JoinStep::Done`], continuing before
+    /// every path arrives. The plan checks then rely only on keys every path
+    /// brings, and the engine fails a join that returns `Done` without it.
+    const DONE_EARLY: bool = false;
+
     /// Fold one finished path into the merged map.
-    fn on_path(&self, cx: &Ctx, path: Self::Io<'_>, merged: Self::Io<'_>) -> Result<JoinStep, NodeError>;
+    fn on_path(&self, cx: &Ctx, path: &Self::Io<'_>, merged: Self::Io<'_>) -> Result<JoinStep, NodeError>;
 }
 
 /// Turns map values into the reply.
@@ -280,6 +294,9 @@ pub mod erased {
             merged: &mut RequestMap,
             slots: &[Slot],
         ) -> Result<JoinStep, NodeError>;
+
+        /// See [`Join::DONE_EARLY`].
+        fn dyn_done_early(&self) -> bool;
     }
 
     impl<T: Join> DynJoin for T {
@@ -290,7 +307,11 @@ pub mod erased {
             merged: &mut RequestMap,
             slots: &[Slot],
         ) -> Result<JoinStep, NodeError> {
-            Join::on_path(self, cx, T::Io::bind(path, slots), T::Io::bind(merged, slots))
+            Join::on_path(self, cx, &T::Io::bind(path, slots), T::Io::bind(merged, slots))
+        }
+
+        fn dyn_done_early(&self) -> bool {
+            T::DONE_EARLY
         }
     }
 

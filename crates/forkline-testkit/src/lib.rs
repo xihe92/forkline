@@ -116,6 +116,18 @@ pub enum TestError {
     },
 }
 
+/// The engine's rule for `out` and `inout` keys, applied the same way.
+fn keeps_promises(
+    contract: &'static [forkline_core::KeySpec],
+    map: &RequestMap,
+    slots: &[Slot],
+) -> Result<(), TestError> {
+    match forkline_core::unkept_promise(contract, map, slots) {
+        Some(spec) => Err(TestError::Node(forkline_core::unkept_promise_error(spec))),
+        None => Ok(()),
+    }
+}
+
 impl From<NodeError> for TestError {
     fn from(e: NodeError) -> Self {
         TestError::Node(e)
@@ -397,6 +409,7 @@ impl<M: Module> Harness<M> {
         result.map_err(|_| {
             NodeError::new(forkline_core::ErrorKind::Deadline, "deadline passed while the node was running")
         })??;
+        keeps_promises(contract, &map, &slots)?;
         Ok(Outputs { map, names: keys.names })
     }
 }
@@ -408,6 +421,7 @@ impl<M: Decode> Harness<M> {
         let (keys, mut map) = self.prepare(contract)?;
         let slots = Self::slots(contract.len());
         self.timed(|| self.module.decode(&self.cx(), &body.into(), M::Io::bind(&mut map, &slots)))?;
+        keeps_promises(contract, &map, &slots)?;
         Ok(Outputs { map, names: keys.names })
     }
 }
@@ -418,7 +432,9 @@ impl<M: Branch> Harness<M> {
         let contract = contract_of!(M);
         let (_, mut map) = self.prepare(contract)?;
         let slots = Self::slots(contract.len());
-        self.timed(|| self.module.choose(&self.cx(), M::Io::bind(&mut map, &slots)))
+        let label = self.timed(|| self.module.choose(&self.cx(), M::Io::bind(&mut map, &slots)))?;
+        keeps_promises(contract, &map, &slots)?;
+        Ok(label)
     }
 }
 
@@ -428,7 +444,9 @@ impl<M: MultiBranch> Harness<M> {
         let contract = contract_of!(M);
         let (_, mut map) = self.prepare(contract)?;
         let slots = Self::slots(contract.len());
-        self.timed(|| self.module.choose(&self.cx(), M::Io::bind(&mut map, &slots)))
+        let labels = self.timed(|| self.module.choose(&self.cx(), M::Io::bind(&mut map, &slots)))?;
+        keeps_promises(contract, &map, &slots)?;
+        Ok(labels)
     }
 }
 
@@ -474,18 +492,28 @@ impl<M: Join> Harness<M> {
         for changes in &self.paths {
             let mut path = base.clean_copy();
             Self::fill(&mut keys, &mut path, changes)?;
-            let step = self
-                .timed(|| self.module.on_path(&cx, M::Io::bind(&mut path, &slots), M::Io::bind(&mut merged, &slots)))?;
+            let step = self.timed(|| {
+                self.module.on_path(&cx, &M::Io::bind(&mut path, &slots), M::Io::bind(&mut merged, &slots))
+            })?;
+            if step == JoinStep::Done && !M::DONE_EARLY {
+                return Err(TestError::Node(NodeError::new(
+                    forkline_core::ErrorKind::Module,
+                    "returned JoinStep::Done, but its type doesn't set `Join::DONE_EARLY = true`",
+                )));
+            }
             arrivals.push(path);
             if step == JoinStep::Done {
                 break;
             }
         }
         let paths_seen = arrivals.len();
-        let conflicts = merge_paths(&mut merged, &arrivals, self.on_conflict)
+        let conflicts: Vec<String> = merge_paths(&mut merged, &arrivals, self.on_conflict)
             .into_iter()
             .filter_map(|s| keys.names.get(s as usize).cloned())
             .collect();
+        if conflicts.is_empty() || self.on_conflict == OnConflict::Drop {
+            keeps_promises(contract, &merged, &slots)?;
+        }
         Ok(JoinOutcome { outputs: Outputs { map: merged, names: keys.names }, conflicts, paths_seen })
     }
 }

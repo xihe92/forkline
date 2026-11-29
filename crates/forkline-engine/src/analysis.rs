@@ -1,6 +1,6 @@
 //! Graph facts the executor needs, computed once per plan load.
 
-use forkline_core::{FixedBitSet, NodeKind};
+use forkline_core::{FixedBitSet, KeySpec, NodeKind, RequestMap};
 use forkline_plan::{CompiledPlan, NodeId};
 use petgraph::algo::{dominators, toposort};
 use petgraph::graph::{DiGraph, NodeIndex};
@@ -16,6 +16,13 @@ pub struct ExecPlan {
     pub(crate) owner: Vec<Option<NodeId>>,
     /// The divergence nodes that own a join: only they save a base map.
     pub(crate) owns_join: FixedBitSet,
+    /// For each join, the nodes every route from which goes into it: a path
+    /// there exists only to reach the join, so the join's `Done` cancels it.
+    /// Empty for other nodes.
+    pub(crate) only_to: Vec<FixedBitSet>,
+    /// For each node, the slots it must leave in the map (declared `out` or
+    /// `inout`), with each one's index in its contract.
+    pub(crate) promised: Vec<Box<[(forkline_core::Slot, usize)]>>,
     /// The encode node.
     pub(crate) encode: Option<NodeId>,
     /// Metric handles.
@@ -40,7 +47,24 @@ impl ExecPlan {
         }
 
         let mut reach = vec![FixedBitSet::with_capacity(n); n];
-        if let Ok(order) = toposort(&g, None) {
+        let order = toposort(&g, None).unwrap_or_default();
+        let mut only_to = vec![FixedBitSet::new(); n];
+        for (j, node) in compiled.nodes.iter().enumerate() {
+            if node.kind() != NodeKind::Join {
+                continue;
+            }
+            let mut only = FixedBitSet::with_capacity(n);
+            only.insert(j);
+            for idx in order.iter().rev() {
+                let i = idx.index();
+                let children = &compiled.nodes[i].children;
+                if i != j && !children.is_empty() && children.iter().all(|e| only.contains(e.to)) {
+                    only.insert(i);
+                }
+            }
+            only_to[j] = only;
+        }
+        {
             for idx in order.into_iter().rev() {
                 let i = idx.index();
                 let mut bits = FixedBitSet::with_capacity(n);
@@ -70,13 +94,33 @@ impl ExecPlan {
         let names: Vec<&str> = compiled.nodes.iter().map(|n| &*n.name).collect();
         let metrics = std::sync::Arc::new(crate::metrics_handles::PlanMetrics::new(&compiled.name, &names));
         let slow = std::sync::Arc::new(crate::slow_poll::SlowPoll::new(Some(crate::slow_poll::DEFAULT_SLOW_POLL)));
-        Self { compiled, reach, owner, owns_join, encode, metrics, slow }
+        let promised = compiled
+            .nodes
+            .iter()
+            .map(|node| {
+                node.contract
+                    .iter()
+                    .zip(node.slots.iter())
+                    .enumerate()
+                    .filter(|(_, (spec, _))| spec.access.promises())
+                    .map(|(k, (_, &slot))| (slot, k))
+                    .collect()
+            })
+            .collect();
+        Self { compiled, reach, owner, owns_join, only_to, promised, encode, metrics, slow }
     }
 
     /// Share an engine's slow-poll setting.
     pub(crate) fn with_slow_poll(mut self, slow: std::sync::Arc<crate::slow_poll::SlowPoll>) -> Self {
         self.slow = slow;
         self
+    }
+
+    /// The first key `node` promised to leave in `map` that isn't there.
+    pub(crate) fn unkept_promise(&self, node: NodeId, map: &RequestMap) -> Option<&'static KeySpec> {
+        let promised = self.promised.get(node)?;
+        let &(_, k) = promised.iter().find(|&&(slot, _)| !map.contains(slot))?;
+        self.compiled.node(node)?.contract.get(k)
     }
 
     /// True when `to` is reachable from `from`.

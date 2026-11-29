@@ -20,7 +20,7 @@ pub mod registry;
 pub mod reply;
 pub mod service;
 
-pub use contract::{Access, Empty, Interface, KeySpec};
+pub use contract::{Access, Empty, Interface, KeySpec, unkept_promise, unkept_promise_error};
 pub use ctx::{Ctx, CtxParts, MAX_PLAN_DEPTH, PlanRunner, Protocol, RequestEnv, RequestId};
 pub use durations::{DURATION_BUCKETS, Durations, DurationsSnapshot};
 pub use error::{BuildError, ErrorKind, NodeError, PlanError};

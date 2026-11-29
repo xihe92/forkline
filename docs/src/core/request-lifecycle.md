@@ -31,7 +31,8 @@ through each step, using the `quote` plan from [Plans](plans.md).
    goes out immediately.
 7. **Detached paths.** Paths that can't reach the encode node keep running
    after the reply, until they finish or the deadline passes. Their failures
-   are logged, not sent to the caller.
+   are logged, not sent to the caller, and stop the joins the failed path
+   could have reached.
 
 If any step fails, the engine cancels the request's other paths and runs the
 plan's terminal node, which builds the error reply instead. See
@@ -53,8 +54,9 @@ isn't held up by them.
 
 A join's module is called once for each arriving path, one at a time, so it
 needs no locks. The join continues once no running path can still reach it,
-or as soon as its module returns `JoinStep::Done`, which cancels the paths
-still on their way. Then the engine merges the paths' changes:
+or as soon as its module returns `JoinStep::Done` (allowed when its type sets
+`DONE_EARLY`), which cancels the paths that lead only to it. Then the engine
+merges the paths' changes:
 
 1. keys the join module wrote keep the join's value;
 2. keys no path changed carry through from before the fork;

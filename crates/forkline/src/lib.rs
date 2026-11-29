@@ -36,6 +36,34 @@
 //!     }
 //! }
 //! ```
+//!
+//! A join reads each arriving path's map and writes only into `merged`; the
+//! path's view is a shared reference, so writing into it doesn't compile:
+//!
+//! ```compile_fail
+//! use forkline::{Build, BuildError, Ctx, Join, JoinStep, NoConfig, NodeError};
+//!
+//! forkline::interface! {
+//!     pub struct TotalIo { out total: i64 }
+//! }
+//!
+//! struct Sum;
+//!
+//! impl Build for Sum {
+//!     type Config = NoConfig;
+//!     fn build(_: NoConfig) -> Result<Self, BuildError> {
+//!         Ok(Sum)
+//!     }
+//! }
+//!
+//! impl Join for Sum {
+//!     type Io<'a> = TotalIo<'a>;
+//!     fn on_path(&self, _: &Ctx, path: &TotalIo<'_>, _: TotalIo<'_>) -> Result<JoinStep, NodeError> {
+//!         path.set_total(1); // error: `path` is a shared reference
+//!         Ok(JoinStep::Wait)
+//!     }
+//! }
+//! ```
 
 #![forbid(unsafe_code)]
 

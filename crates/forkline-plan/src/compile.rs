@@ -510,6 +510,7 @@ fn check_data_flow(
     let entry = |i: usize| configs.get(i).and_then(|c| registry.get(&c.module));
     let contract = |i: usize| entry(i).map(|e| e.contract()).unwrap_or(&[]);
     let kind = |i: usize| entry(i).map(|e| e.kind());
+    let done_early = |i: usize| entry(i).is_some_and(|e| e.done_early());
 
     let order = topo_order(graph);
     let flow = Flow::new(graph, &order);
@@ -531,8 +532,13 @@ fn check_data_flow(
     let touches = keys_where(&|a| a.writes());
     let removals =
         keys_where(&|a| matches!(a, Access::Unset | Access::OptUnset | Access::OutUnset | Access::InOutUnset));
-    let meeting =
-        Meeting { touches: &touches, removals: &removals, drop: plan.on_conflict == OnConflict::Drop, kind: &kind };
+    let meeting = Meeting {
+        touches: &touches,
+        removals: &removals,
+        drop: plan.on_conflict == OnConflict::Drop,
+        kind: &kind,
+        done_early: &done_early,
+    };
 
     let mut available_out = vec![FixedBitSet::with_capacity(keys.len()); n];
     for &i in &order {
@@ -558,9 +564,38 @@ fn check_data_flow(
         };
         let mut available = available;
         let slots = bindings.get(i).map_or(&[][..], |b| &b[..]);
+        // A join's own reads run in `on_path`, before the merge, on each
+        // path's map and on the map where the paths parted.
+        let owner = flow.idom.get(i).copied().flatten();
+        let join_sees = |slot: usize| -> Result<(), String> {
+            if let Some(&p) = graph.parents[i].iter().find(|&&p| !available_out[p].contains(slot)) {
+                return Err(format!("the path through `{}` doesn't have it", graph.names[p]));
+            }
+            match owner {
+                Some(d) if !available_out[d].contains(slot) => Err(format!(
+                    "`merged` holds the map where the paths parted, at `{}`, which doesn't have it",
+                    graph.names[d]
+                )),
+                _ => Ok(()),
+            }
+        };
+        let is_join = kind(i) == Some(NodeKind::Join);
         if i != graph.terminal {
             for (spec, &slot) in contract(i).iter().zip(slots) {
-                if spec.access == Access::In && !available.contains(slot as usize) {
+                if spec.access == Access::In
+                    && is_join
+                    && let Err(why) = join_sees(slot as usize)
+                {
+                    let key = keys.info(slot).map_or(spec.name, |k| &*k.name);
+                    diags.push(Diagnostic::node(
+                        name,
+                        &graph.names[i],
+                        format!(
+                            "reads `{key}` in `on_path`, before the paths are merged, but {why} (read it as `opt`, \
+                             or read it in a node after the join, which sees the merged map)"
+                        ),
+                    ));
+                } else if spec.access == Access::In && !is_join && !available.contains(slot as usize) {
                     let key = keys.info(slot).map_or(spec.name, |k| &*k.name);
                     let removes = |p: usize| {
                         let bound = bindings.get(p).map_or(&[][..], |b| &b[..]);
@@ -675,6 +710,8 @@ struct Meeting<'a> {
     /// `on_conflict = "drop"`: paths that both change a key may lose it.
     drop: bool,
     kind: &'a dyn Fn(usize) -> Option<NodeKind>,
+    /// Joins that may continue before every path arrives.
+    done_early: &'a dyn Fn(usize) -> bool,
 }
 
 impl<'g> Flow<'g> {
@@ -988,6 +1025,14 @@ impl<'g> Flow<'g> {
             if !members.is_empty() {
                 per_arm.push(merge(&members, Some(*arm)));
             }
+        }
+        // A join that may be done early may continue on any set of the paths
+        // that arrive: alone, each must bring the key; together, as at any
+        // join, they mustn't conflict over it.
+        if (m.done_early)(i) {
+            let mut each: Vec<FixedBitSet> = ends.iter().map(|&e| e.clone()).collect();
+            each.push(merge(&all, None));
+            return intersect(each);
         }
         match (m.kind)(d) {
             Some(NodeKind::Branch) => intersect(per_arm),
