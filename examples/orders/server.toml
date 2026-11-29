@@ -1,0 +1,10 @@
+[[http]]
+addr = "127.0.0.1:8080"
+routes = { "/quote" = "quote" }
+
+[[grpc]]
+addr = "127.0.0.1:50051"
+methods = { Quote = "quote" }
+
+[telemetry]
+log_format = "text"

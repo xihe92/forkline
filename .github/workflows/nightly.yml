@@ -1,0 +1,240 @@
+name: Nightly
+
+# Slow or noisy checks that don't run on pull requests. GitHub notifies the
+# repository owner when a scheduled run fails.
+
+on:
+  schedule:
+    - cron: "17 3 * * *" # 03:17 UTC
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Run the soak even if main is unchanged since the last successful nightly run
+        type: boolean
+        default: false
+      soak_minutes:
+        description: Soak length in minutes (30 to 330; GitHub stops a job after 6 hours)
+        type: number
+        default: 30
+      allocator:
+        description: Allocator the soak's server runs on
+        type: choice
+        options: [jemalloc, system]
+        default: jemalloc
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  # The commit the last successful nightly run tested, or empty when main
+  # hasn't changed since in anything but docs (*.md), the licence files or
+  # the manual Kafka benchmark: then the benchmark gate and the soak are
+  # skipped. After a failed night the next one runs again, since the base is
+  # the last successful run. Fuzzing, h2spec and the blocking check always run.
+  base:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.pick.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base=$(gh run list --workflow nightly.yml --branch main --status success --limit 1 \
+            --json headSha --jq '.[0].headSha // empty')
+          if [ -z "$base" ]; then
+            base=$(git rev-parse HEAD~1)
+            echo "No earlier successful nightly run; comparing with the previous commit $base."
+          fi
+          if [ "$base" = "$(git rev-parse HEAD)" ]; then
+            echo "main is unchanged since the last successful nightly run ($base)."
+            base=""
+          elif changed=$(git diff --name-only "$base" HEAD 2>/dev/null); then
+            code=$(printf '%s\n' "$changed" | grep -vE '\.md$|^LICENSE-|^benchmarks/' || true)
+            if [ -z "$code" ]; then
+              echo "Only docs changed since $base:"; printf '%s\n' "$changed"
+              base=""
+            else
+              echo "Changed since $base:"; printf '%s\n' "$code"
+            fi
+          fi
+          if [ -z "$base" ]; then
+            echo "Skipping the benchmark gate and the soak."
+          fi
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+
+  # Both revisions run back to back in this job, on the same machine, so the
+  # comparison doesn't depend on which runner each night got.
+  bench:
+    name: benchmark regression (max 10%) and latency limit
+    needs: base
+    if: needs.base.outputs.sha != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: baseline at the last nightly's commit
+        run: |
+          git checkout ${{ needs.base.outputs.sha }}
+          cargo bench -p forkline-engine --bench engine -- --save-baseline base
+          git checkout ${{ github.sha }}
+      - name: main against the baseline
+        run: cargo bench -p forkline-engine --bench engine -- --baseline base
+      # Shared runners are noisy: one rerun before a regression fails the job.
+      - name: fail on a regression over 10%
+        run: |
+          python3 scripts/bench-check.py 10 || {
+            echo "Rerunning once to rule out noise."
+            cargo bench -p forkline-engine --bench engine -- --baseline base
+            python3 scripts/bench-check.py 10
+          }
+      - name: p99 under 50 µs for the 7-node fork/join plan
+        run: cargo bench -p forkline-engine --bench latency
+
+  # The engine times every node in every test (and fails a test whose node
+  # blocks for 50 ms, see .cargo/config.toml). This covers the rest: the echo
+  # example built with --cfg tokio_unstable times every task poll under load.
+  blocking:
+    name: no task poll blocks a worker thread (tokio_unstable)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/blocking-check.sh 50 4000
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: blocking-check
+          path: target/blocking-check/
+
+  # Admin work (the plan graph page, its live stats, /metrics) runs on the
+  # admin server's own runtime; this checks it doesn't slow traffic.
+  admin-load:
+    name: admin load doesn't slow traffic (p99 within 5%)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install oha --version 1.17.0 --locked
+      - run: cargo build --release -p forkline-orders --bins
+      - run: scripts/admin-load-check.sh 20 2000 5 3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: admin-load-check
+          path: target/admin-load-check/
+
+  # Each target fuzzes for 30 minutes, all in parallel. The corpus is kept in
+  # the Actions cache from night to night (minimised first), and pull
+  # requests' 60-second fuzz run starts from it. Crashes are uploaded.
+  fuzz:
+    name: fuzz ${{ matrix.target }} (30 min)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [plans, config, tcp_frames, http_request, grpc_frames]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+      - run: cargo install cargo-fuzz --locked
+      - uses: actions/cache/restore@v4
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      - name: fuzz for 30 minutes
+        working-directory: fuzz
+        run: |
+          mkdir -p corpus/${{ matrix.target }} && cp seeds/${{ matrix.target }}/* corpus/${{ matrix.target }}/
+          cargo +nightly fuzz run ${{ matrix.target }} corpus/${{ matrix.target }} -- -max_total_time=1800 -timeout=10
+      - name: minimise the corpus
+        working-directory: fuzz
+        run: cargo +nightly fuzz cmin ${{ matrix.target }} corpus/${{ matrix.target }}
+      - uses: actions/cache/save@v4
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fuzz-crash-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}/
+
+  # HTTP/2 conformance (h2spec) on the HTTP listener over h2c and on the gRPC
+  # listener; fails on any failure not in scripts/h2spec-allow.txt.
+  h2spec:
+    name: HTTP/2 conformance (h2spec)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/h2spec-check.sh
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: h2spec
+          path: target/h2spec/
+
+  # The orders example (fork, branch, join, two backend calls per request)
+  # at 5,000 requests per second for 30 minutes. Fails if memory, open file
+  # descriptors or threads keep growing after warm-up, if more than 0.1% of
+  # requests fail, or if the server panics (see scripts/soak.sh). It runs on
+  # jemalloc, as recommended for production, whose statistics separate the
+  # bytes in use (a leak) from memory held for reuse. A manual run can soak
+  # longer (soak_minutes, up to 5.5 hours: GitHub stops jobs after 6) or on
+  # the system allocator; the 24-hour soak before a release runs on fixed
+  # hardware.
+  soak:
+    name: ${{ inputs.soak_minutes || 30 }}-minute soak (${{ inputs.allocator || 'jemalloc' }})
+    needs: base
+    if: needs.base.outputs.sha != '' || inputs.force
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ (inputs.soak_minutes || 30) > 30 && 360 || 60 }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: install oha (the version scripts/soak.sh reads the report of)
+        run: cargo install oha --version 1.17.0 --locked
+      - name: build the orders example
+        env:
+          ALLOCATOR: ${{ inputs.allocator || 'jemalloc' }}
+        run: |
+          if [ "$ALLOCATOR" = jemalloc ]; then features="--features jemalloc"; else features=""; fi
+          cargo build --release -p forkline-orders --bins $features
+      - name: soak
+        env:
+          MINUTES: ${{ inputs.soak_minutes || 30 }}
+        run: |
+          if [ "$MINUTES" -lt 30 ] || [ "$MINUTES" -gt 330 ]; then
+            echo "soak_minutes must be 30 to 330, not $MINUTES"; exit 1
+          fi
+          scripts/soak.sh $(( MINUTES * 60 )) 5000 target/soak
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: soak
+          path: |
+            target/soak/samples.csv
+            target/soak/summary.txt
+            target/soak/oha.err
+            target/soak/server.log
+            target/soak/metrics.txt

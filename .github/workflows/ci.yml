@@ -1,0 +1,145 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      # --all-targets includes tests, examples and benchmarks, so a change that
+      # breaks the benchmark code fails here; the benchmarks run nightly.
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: install cargo-nextest
+        run: curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C "${CARGO_HOME:-$HOME/.cargo}/bin"
+      # One process per test, a 3-minute kill that names a hung test, no
+      # retries (.config/nextest.toml). Doc tests need cargo test.
+      - run: cargo nextest run --workspace --profile ci
+      - run: cargo test --workspace --doc
+      - run: cargo nextest run -p forkline-server --features otlp --lib --profile ci
+      - run: cargo check -p forkline-services --features tls
+      - run: cargo check -p forkline-server --features jemalloc
+      - run: cargo check -p forkline-server --features console
+        env:
+          RUSTFLAGS: -D warnings --cfg tokio_unstable
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: junit
+          path: target/nextest/ci/junit.xml
+
+  coverage:
+    name: line coverage (at least 88%)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install cargo-llvm-cov --locked
+      - name: install cargo-nextest
+        run: curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C "${CARGO_HOME:-$HOME/.cargo}/bin"
+      # Test, bench, fuzz and example sources are excluded; the examples'
+      # tests still count towards the crates they exercise.
+      - run: >
+          cargo llvm-cov nextest --workspace --summary-only
+          --ignore-filename-regex '(tests/|benches/|fuzz/|examples/)'
+          --fail-under-lines 88
+
+  msrv:
+    name: minimum Rust version (1.88)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.88
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --workspace --all-targets
+
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+
+  # The reference book (docs/). Its code samples are the docs/snippets crate,
+  # which the test job compiles and tests; this builds the book from them and
+  # fails on a broken internal link.
+  docs:
+    name: reference book
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install mdbook --version 0.5.4 --locked
+      - run: mdbook build docs
+      - run: python3 scripts/check-book-links.py docs/book
+
+  fuzz:
+    name: short fuzz run
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+      - run: cargo install cargo-fuzz --locked
+      # Start from the corpora the nightly fuzzing keeps, one cache entry per
+      # target (see nightly.yml; a cache restores only under the path it was saved).
+      - uses: actions/cache/restore@v4
+        with:
+          path: fuzz/corpus/plans
+          key: fuzz-corpus-plans-${{ github.run_id }}
+          restore-keys: fuzz-corpus-plans-
+      - uses: actions/cache/restore@v4
+        with:
+          path: fuzz/corpus/config
+          key: fuzz-corpus-config-${{ github.run_id }}
+          restore-keys: fuzz-corpus-config-
+      - uses: actions/cache/restore@v4
+        with:
+          path: fuzz/corpus/tcp_frames
+          key: fuzz-corpus-tcp_frames-${{ github.run_id }}
+          restore-keys: fuzz-corpus-tcp_frames-
+      - uses: actions/cache/restore@v4
+        with:
+          path: fuzz/corpus/http_request
+          key: fuzz-corpus-http_request-${{ github.run_id }}
+          restore-keys: fuzz-corpus-http_request-
+      - uses: actions/cache/restore@v4
+        with:
+          path: fuzz/corpus/grpc_frames
+          key: fuzz-corpus-grpc_frames-${{ github.run_id }}
+          restore-keys: fuzz-corpus-grpc_frames-
+      - name: 60 seconds per target
+        working-directory: fuzz
+        run: |
+          for t in plans config tcp_frames http_request grpc_frames; do
+            mkdir -p corpus/$t && cp seeds/$t/* corpus/$t/
+            cargo +nightly fuzz run $t corpus/$t -- -max_total_time=60 -timeout=10
+          done
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fuzz-crashes
+          path: fuzz/artifacts/

@@ -1,0 +1,765 @@
+//! Registry-aware checks and compilation.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
+
+use bytes::Bytes;
+use forkline_core::{
+    Branch, Build, BuildError, Ctx, Decode, Empty, Encode, Join, JoinStep, Module, MultiBranch, NoConfig, NodeError,
+    PlanError, Registry, Reply, Terminal,
+};
+use forkline_macros::interface;
+use forkline_plan::{PlansFile, compile, compile_all};
+use serde::Deserialize;
+
+interface! {
+    #[forkline(crate = forkline_core)]
+    pub struct DecodeIo {
+        out payload: Bytes,
+    }
+}
+
+interface! {
+    #[forkline(crate = forkline_core)]
+    pub struct WorkIo {
+        in payload: Bytes,
+        out result_text: String,
+    }
+}
+
+interface! {
+    #[forkline(crate = forkline_core)]
+    pub struct NumberIo {
+        out result_text: i64,
+    }
+}
+
+interface! {
+    #[forkline(crate = forkline_core)]
+    pub struct EncodeIo {
+        in result_text: String,
+    }
+}
+
+struct Dec;
+impl Build for Dec {
+    type Config = NoConfig;
+    fn build(_: NoConfig) -> Result<Self, BuildError> {
+        Ok(Dec)
+    }
+}
+impl Decode for Dec {
+    type Io<'a> = DecodeIo<'a>;
+    fn decode(&self, _: &Ctx, body: &Bytes, mut io: DecodeIo<'_>) -> Result<(), NodeError> {
+        io.set_payload(body.clone());
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkConfig {
+    #[serde(default)]
+    suffix: String,
+}
+
+struct Work {
+    _suffix: String,
+}
+impl Build for Work {
+    type Config = WorkConfig;
+    fn build(c: WorkConfig) -> Result<Self, BuildError> {
+        if c.suffix.len() > 8 {
+            return Err(BuildError::msg("suffix longer than 8 bytes"));
+        }
+        Ok(Work { _suffix: c.suffix })
+    }
+}
+impl Module for Work {
+    type Io<'a> = WorkIo<'a>;
+    async fn call(&self, _: &Ctx, mut io: WorkIo<'_>) -> Result<(), NodeError> {
+        io.set_result_text(String::new());
+        Ok(())
+    }
+}
+
+struct Number;
+impl Build for Number {
+    type Config = NoConfig;
+    fn build(_: NoConfig) -> Result<Self, BuildError> {
+        Ok(Number)
+    }
+}
+impl Module for Number {
+    type Io<'a> = NumberIo<'a>;
+    async fn call(&self, _: &Ctx, mut io: NumberIo<'_>) -> Result<(), NodeError> {
+        io.set_result_text(1);
+        Ok(())
+    }
+}
+
+struct Enc;
+impl Build for Enc {
+    type Config = NoConfig;
+    fn build(_: NoConfig) -> Result<Self, BuildError> {
+        Ok(Enc)
+    }
+}
+impl Encode for Enc {
+    type Io<'a> = EncodeIo<'a>;
+    fn encode(&self, _: &Ctx, io: EncodeIo<'_>) -> Result<Reply, NodeError> {
+        Ok(Reply::ok(io.result_text().cloned().unwrap_or_default()))
+    }
+}
+
+struct Err0;
+impl Build for Err0 {
+    type Config = NoConfig;
+    fn build(_: NoConfig) -> Result<Self, BuildError> {
+        Ok(Err0)
+    }
+}
+impl Terminal for Err0 {
+    type Io<'a> = forkline_core::Empty<'a>;
+    fn respond(&self, _: &Ctx, _: Self::Io<'_>, e: &PlanError) -> Result<Reply, NodeError> {
+        Ok(Reply::error(e.kind, e.to_string()))
+    }
+}
+
+struct J;
+impl Build for J {
+    type Config = NoConfig;
+    fn build(_: NoConfig) -> Result<Self, BuildError> {
+        Ok(J)
+    }
+}
+impl Join for J {
+    type Io<'a> = forkline_core::Empty<'a>;
+    fn on_path(&self, _: &Ctx, _: Self::Io<'_>, _: Self::Io<'_>) -> Result<JoinStep, NodeError> {
+        Ok(JoinStep::Wait)
+    }
+}
+
+struct Pick;
+impl Build for Pick {
+    type Config = NoConfig;
+    fn build(_: NoConfig) -> Result<Self, BuildError> {
+        Ok(Self)
+    }
+}
+impl Branch for Pick {
+    type Io<'a> = Empty<'a>;
+    fn choose(&self, _: &Ctx, _: Empty<'_>) -> Result<&'static str, NodeError> {
+        Ok("x")
+    }
+}
+
+fn registry() -> Registry {
+    Registry::builder()
+        .decode::<Dec>("Dec")
+        .branch::<Pick>("Pick")
+        .multi_branch::<Both>("Both")
+        .module::<Work>("Work")
+        .module::<Number>("Number")
+        .join::<J>("J")
+        .encode::<Enc>("Enc")
+        .terminal::<Err0>("Err")
+        .build()
+        .unwrap()
+}
+
+fn errors(text: &str) -> Vec<String> {
+    let file = PlansFile::from_toml_str(text).unwrap();
+    match compile_all(&file, &registry()) {
+        Ok(_) => Vec::new(),
+        Err(d) => d.iter().map(ToString::to_string).collect(),
+    }
+}
+
+const CHAIN: &str = r#"
+    [plans.echo]
+    root = "decode"
+    terminal = "error"
+    time_budget_ms = 50
+    links = ["decode -> work", "work -> encode"]
+    [plans.echo.nodes]
+    decode = { module = "Dec" }
+    work   = { module = "Work", config = { suffix = "!" } }
+    encode = { module = "Enc" }
+    error  = { module = "Err" }
+"#;
+
+#[test]
+fn a_valid_chain_compiles_with_shared_slots() {
+    let file = PlansFile::from_toml_str(CHAIN).unwrap();
+    let plan = compile("echo", &file.plans["echo"], &registry()).unwrap();
+    assert_eq!(plan.keys.len(), 2, "payload and result_text");
+    let payload = plan.keys.slot("payload").unwrap();
+    let resp = plan.keys.slot("result_text").unwrap();
+    let decode = &plan.nodes[plan.root];
+    assert_eq!(&*decode.name, "decode");
+    assert_eq!(&*decode.slots, &[payload]);
+    let work = plan.nodes.iter().find(|n| &*n.name == "work").unwrap();
+    assert_eq!(&*work.slots, &[payload, resp]);
+    assert_eq!(plan.time_budget.as_millis(), 50);
+}
+
+#[test]
+fn unknown_modules_and_wrong_positions_are_reported() {
+    let text =
+        CHAIN.replace(r#"work   = { module = "Work", config = { suffix = "!" } }"#, r#"work = { module = "Nope" }"#);
+    assert_eq!(errors(&text), vec!["plan `echo`, node `work`: module `Nope` is not registered"]);
+
+    let text = CHAIN.replace(r#"decode = { module = "Dec" }"#, r#"decode = { module = "Enc" }"#);
+    let e = errors(&text);
+    assert!(e.iter().any(|m| m.contains("the root must be a decode module")), "{e:?}");
+    assert!(e.iter().any(|m| m.contains("more than one encode node")), "{e:?}");
+}
+
+#[test]
+fn module_config_errors_are_reported() {
+    let text = CHAIN.replace(r#"suffix = "!""#, r#"suffix = "much too long""#);
+    assert_eq!(errors(&text), vec!["plan `echo`, node `work`: module `Work`: suffix longer than 8 bytes"]);
+
+    let text = CHAIN.replace(r#"suffix = "!""#, r#"colour = "red""#);
+    let e = errors(&text);
+    assert!(e.len() == 1 && e[0].contains("invalid config") && e[0].contains("colour"), "{e:?}");
+}
+
+#[test]
+fn key_type_conflicts_are_reported() {
+    let text = r#"
+        [plans.p]
+        root = "decode"
+        terminal = "error"
+        links = ["decode -> a", "a -> b", "b -> encode"]
+        [plans.p.nodes]
+        decode = { module = "Dec" }
+        a      = { module = "Work" }
+        b      = { module = "Number" }
+        encode = { module = "Enc" }
+        error  = { module = "Err" }
+    "#;
+    let e = errors(text);
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(e[0].contains("key `result_text` is `i64` here but `alloc::string::String` elsewhere"), "{e:?}");
+
+    // A rename resolves it.
+    let fixed = text.replace(
+        r#"b      = { module = "Number" }"#,
+        r#"b = { module = "Number", rename = { result_text = "count" } }"#,
+    );
+    assert_eq!(errors(&fixed), Vec::<String>::new());
+}
+
+#[test]
+fn bad_renames_are_reported() {
+    let text = CHAIN.replace(
+        r#"work   = { module = "Work", config = { suffix = "!" } }"#,
+        r#"work = { module = "Work", rename = { nope = "x", result_text = "payload" } }"#,
+    );
+    let e = errors(&text);
+    assert!(e.iter().any(|m| m.contains("rename of `nope`")), "{e:?}");
+    assert!(e.iter().any(|m| m.contains("both map to plan key `payload`")), "{e:?}");
+}
+
+#[test]
+fn joins_need_two_parents_and_multi_parent_nodes_must_be_joins() {
+    let text = r#"
+        [plans.p]
+        root = "decode"
+        terminal = "error"
+        links = ["decode -> a", "decode -> b", "a -> encode", "b -> encode"]
+        [plans.p.nodes]
+        decode = { module = "Dec" }
+        a      = { module = "Work" }
+        b      = { module = "Work" }
+        encode = { module = "Enc" }
+        error  = { module = "Err" }
+    "#;
+    let e = errors(text);
+    assert!(
+        e.iter().any(|m| m.contains(
+            "node `encode`: has 2 incoming links, and the paths through `a` and `b` can both arrive in one request \
+             (after fork `decode`), so it must be a join module"
+        )),
+        "{e:?}"
+    );
+
+    let text = CHAIN
+        .replace(r#""work -> encode""#, r#""work -> j", "j -> encode""#)
+        .replace(r#"encode = { module = "Enc" }"#, "encode = { module = \"Enc\" }\nj = { module = \"J\" }");
+    let e = errors(&text);
+    assert!(e.iter().any(|m| m.contains("a join needs at least two incoming links")), "{e:?}");
+}
+
+#[test]
+fn spawn_only_on_forks() {
+    let text = CHAIN.replace(r#"suffix = "!" }"#, r#"suffix = "!" }, spawn = true"#);
+    let e = errors(&text);
+    assert!(e.iter().any(|m| m.contains("`spawn = true` only applies to a fork or a multibranch")), "{e:?}");
+    // A branch runs one path, so there is nothing to spawn alongside it.
+    let text = CHAIN
+        .replace(r#""decode -> work""#, r#""decode -> pick", "pick -> work : a", "pick -> other : b""#)
+        .replace(r#""work -> encode""#, r#""work -> j", "other -> j", "j -> encode""#)
+        .replace(
+            r#"error  = { module = "Err" }"#,
+            "error = { module = \"Err\" }\npick = { module = \"Pick\", spawn = true }\n\
+             other = { module = \"Work\", config = { suffix = \"?\" } }\nj = { module = \"J\" }",
+        );
+    let e = errors(&text);
+    assert!(e.iter().any(|m| m.contains("node `pick`: `spawn = true` only applies")), "{e:?}");
+}
+
+/// The load-time warnings of every plan in `text`, which must compile.
+fn warnings(text: &str) -> Vec<String> {
+    let file = PlansFile::from_toml_str(text).unwrap();
+    let plans = compile_all(&file, &registry()).unwrap_or_else(|d| panic!("{d}"));
+    plans.values().flat_map(|p| p.warnings.iter().map(ToString::to_string)).collect()
+}
+
+const WORK_NODE: &str = r#"work   = { module = "Work", config = { suffix = "!" } }"#;
+
+#[test]
+fn a_branch_arm_that_always_fails_the_request_is_a_warning() {
+    // Every path to the reply passes `pick`, and its `y` arm ends early.
+    let text = CHAIN
+        .replace(r#""decode -> work""#, r#""decode -> pick", "pick -> work : x", "pick -> stop : y""#)
+        .replace(WORK_NODE, &format!("{WORK_NODE}\npick = {{ module = \"Pick\" }}\nstop = {{ module = \"Work\" }}"));
+    let w = warnings(&text);
+    assert_eq!(
+        w,
+        ["plan `echo`, node `pick`: choosing `y` always fails the request: `stop` can't reach the encode node, \
+          and every path to the reply passes this branch"],
+    );
+}
+
+#[test]
+fn branches_off_the_only_route_to_the_reply_are_not_warned_about() {
+    // A branch on a detached path: the reply has its own path.
+    let text = CHAIN
+        .replace(r#""work -> encode""#, r#""work -> encode", "decode -> pick", "pick -> w1 : x", "pick -> w2 : y""#)
+        .replace(
+            WORK_NODE,
+            &format!(
+                "{WORK_NODE}\npick = {{ module = \"Pick\" }}\nw1 = {{ module = \"Work\" }}\nw2 = {{ module = \"Work\" }}"
+            ),
+        );
+    assert_eq!(warnings(&text), Vec::<String>::new());
+    // A branch beside another path to the same join: choosing `y` leaves `work`.
+    let text = CHAIN
+        .replace(
+            r#""work -> encode""#,
+            r#""work -> j", "decode -> pick", "pick -> b : x", "pick -> stop : y", "b -> j", "j -> encode""#,
+        )
+        .replace(
+            WORK_NODE,
+            &format!(
+                "{WORK_NODE}\npick = {{ module = \"Pick\" }}\nb = {{ module = \"Work\" }}\n\
+                 stop = {{ module = \"Work\" }}\nj = {{ module = \"J\" }}"
+            ),
+        );
+    assert_eq!(warnings(&text), Vec::<String>::new());
+    // A plain chain has nothing to warn about.
+    assert_eq!(warnings(CHAIN), Vec::<String>::new());
+}
+
+/// A plan `p` from links and extra node lines; decode, encode and error exist.
+fn plan_with(links: &str, nodes: &str) -> String {
+    format!(
+        "[plans.p]\nroot = \"decode\"\nterminal = \"error\"\nlinks = [{links}]\n[plans.p.nodes]\n\
+         decode = {{ module = \"Dec\" }}\nencode = {{ module = \"Enc\" }}\nerror = {{ module = \"Err\" }}\n{nodes}"
+    )
+}
+
+#[test]
+fn a_branchs_arms_may_meet_at_an_ordinary_node() {
+    // One arm runs, so one path reaches `encode`: no join needed.
+    let simple = plan_with(
+        r#""decode -> pick", "pick -> a : x", "pick -> b : y", "a -> encode", "b -> encode""#,
+        "pick = { module = \"Pick\" }\na = { module = \"Work\" }\nb = { module = \"Work\" }",
+    );
+    assert_eq!(errors(&simple), Vec::<String>::new());
+    // Nested branches: still one path.
+    let nested = plan_with(
+        r#""decode -> pick", "pick -> inner : x", "pick -> b : y", "inner -> c : x", "inner -> d : y",
+            "c -> encode", "d -> encode", "b -> encode""#,
+        "pick = { module = \"Pick\" }\ninner = { module = \"Pick\" }\nb = { module = \"Work\" }\n\
+         c = { module = \"Work\" }\nd = { module = \"Work\" }",
+    );
+    assert_eq!(errors(&nested), Vec::<String>::new());
+    // A fork inside an arm, closed by its own join before the meeting point.
+    let closed = plan_with(
+        r#""decode -> pick", "pick -> f : x", "pick -> b : y", "f -> g", "f -> h", "g -> j", "h -> j",
+            "j -> encode", "b -> encode""#,
+        "pick = { module = \"Pick\" }\nf = { module = \"Work\" }\ng = { module = \"Work\" }\n\
+         h = { module = \"Work\" }\nj = { module = \"J\" }\nb = { module = \"Work\" }",
+    );
+    assert_eq!(errors(&closed), Vec::<String>::new());
+}
+
+#[test]
+fn where_two_paths_can_arrive_a_join_is_still_required() {
+    // An arm that forks and sends both paths to the meeting point.
+    let open = plan_with(
+        r#""decode -> pick", "pick -> f : x", "pick -> b : y", "f -> g", "f -> h", "g -> encode", "h -> encode",
+            "b -> encode""#,
+        "pick = { module = \"Pick\" }\nf = { module = \"Work\" }\ng = { module = \"Work\" }\n\
+         h = { module = \"Work\" }\nb = { module = \"Work\" }",
+    );
+    let e = errors(&open);
+    assert!(
+        e.iter().any(|m| m.contains("the paths through `g` and `h` can both arrive in one request (after fork `f`)")),
+        "{e:?}"
+    );
+    // A multibranch may run both arms.
+    let multi = plan_with(
+        r#""decode -> mb", "mb -> a : x", "mb -> b : y", "a -> encode", "b -> encode""#,
+        "mb = { module = \"Both\" }\na = { module = \"Work\" }\nb = { module = \"Work\" }",
+    );
+    let e = errors(&multi);
+    assert!(e.iter().any(|m| m.contains("(after multibranch `mb`), so it must be a join module")), "{e:?}");
+}
+
+#[test]
+fn duplicate_registration_fails() {
+    let err = Registry::builder().decode::<Dec>("X").module::<Work>("X").build().unwrap_err();
+    assert!(err.to_string().contains('X'));
+}
+
+interface! {
+    #[forkline(crate = forkline_core)]
+    pub struct ReadsIo {
+        in result_text: String,
+    }
+}
+
+interface! {
+    #[forkline(crate = forkline_core)]
+    pub struct UnsetIo {
+        unset result_text: String,
+    }
+}
+
+struct Reads;
+impl Build for Reads {
+    type Config = NoConfig;
+    fn build(_: NoConfig) -> Result<Self, BuildError> {
+        Ok(Reads)
+    }
+}
+impl Module for Reads {
+    type Io<'a> = ReadsIo<'a>;
+    async fn call(&self, _: &Ctx, _: ReadsIo<'_>) -> Result<(), NodeError> {
+        Ok(())
+    }
+}
+
+interface! {
+    #[forkline(crate = forkline_core)]
+    pub struct FoldIo {
+        optunset result_text: String,
+    }
+}
+
+/// Reads `result_text` if present, then removes it.
+struct Fold;
+impl Build for Fold {
+    type Config = NoConfig;
+    fn build(_: NoConfig) -> Result<Self, BuildError> {
+        Ok(Fold)
+    }
+}
+impl Module for Fold {
+    type Io<'a> = FoldIo<'a>;
+    async fn call(&self, _: &Ctx, mut io: FoldIo<'_>) -> Result<(), NodeError> {
+        let _ = io.result_text();
+        io.unset_result_text();
+        Ok(())
+    }
+}
+
+struct Clear;
+impl Build for Clear {
+    type Config = NoConfig;
+    fn build(_: NoConfig) -> Result<Self, BuildError> {
+        Ok(Clear)
+    }
+}
+impl Module for Clear {
+    type Io<'a> = UnsetIo<'a>;
+    async fn call(&self, _: &Ctx, mut io: UnsetIo<'_>) -> Result<(), NodeError> {
+        io.unset_result_text();
+        Ok(())
+    }
+}
+
+fn flow_registry() -> Registry {
+    Registry::builder()
+        .decode::<Dec>("Dec")
+        .module::<Work>("Work")
+        .module::<Reads>("Reads")
+        .module::<Clear>("Clear")
+        .module::<Fold>("Fold")
+        .module::<Maybe>("Maybe")
+        .module::<Noop>("Noop")
+        .branch::<Pick>("Pick")
+        .multi_branch::<Both>("Both")
+        .join::<J>("J")
+        .encode::<Enc>("Enc")
+        .terminal::<Err0>("Err")
+        .build()
+        .unwrap()
+}
+
+fn flow_errors(links: &str, nodes: &str) -> Vec<String> {
+    let text = format!(
+        "[plans.p]\nroot = \"decode\"\nterminal = \"error\"\nlinks = [{links}]\n[plans.p.nodes]\n\
+         decode = {{ module = \"Dec\" }}\nencode = {{ module = \"Enc\" }}\nerror = {{ module = \"Err\" }}\n{nodes}"
+    );
+    let file = PlansFile::from_toml_str(&text).unwrap();
+    match compile_all(&file, &flow_registry()) {
+        Ok(_) => Vec::new(),
+        Err(d) => d.iter().map(ToString::to_string).collect(),
+    }
+}
+
+#[test]
+fn reads_need_an_upstream_write() {
+    // `encode` reads result_text, but nothing writes it.
+    let e = flow_errors(r#""decode -> encode""#, "");
+    assert_eq!(
+        e,
+        vec![
+            "plan `p`, node `encode`: reads `result_text`, but it is not written upstream on every path \
+             (declare it `opt` if it may be absent)"
+        ]
+    );
+    // Written upstream: fine.
+    assert!(flow_errors(r#""decode -> w", "w -> encode""#, r#"w = { module = "Work" }"#).is_empty());
+}
+
+#[test]
+fn an_unset_removes_a_key_from_what_is_available() {
+    let e = flow_errors(
+        r#""decode -> w", "w -> c", "c -> encode""#,
+        "w = { module = \"Work\" }\nc = { module = \"Clear\" }",
+    );
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(e[0].contains("node `encode`: reads `result_text`"), "{e:?}");
+}
+
+interface! {
+    #[forkline(crate = forkline_core)]
+    pub struct MaybeIo {
+        outunset result_text: String,
+    }
+}
+
+/// Touches no keys.
+struct Noop;
+impl Build for Noop {
+    type Config = NoConfig;
+    fn build(_: NoConfig) -> Result<Self, BuildError> {
+        Ok(Noop)
+    }
+}
+impl Module for Noop {
+    type Io<'a> = Empty<'a>;
+    async fn call(&self, _: &Ctx, _: Empty<'_>) -> Result<(), NodeError> {
+        Ok(())
+    }
+}
+
+/// Picks arm `x`.
+struct Both;
+impl Build for Both {
+    type Config = NoConfig;
+    fn build(_: NoConfig) -> Result<Self, BuildError> {
+        Ok(Both)
+    }
+}
+impl MultiBranch for Both {
+    type Io<'a> = Empty<'a>;
+    fn choose(&self, _: &Ctx, _: Empty<'_>) -> Result<Vec<&'static str>, NodeError> {
+        Ok(vec!["x", "y"])
+    }
+}
+
+/// Writes `result_text` or removes it.
+struct Maybe;
+impl Build for Maybe {
+    type Config = NoConfig;
+    fn build(_: NoConfig) -> Result<Self, BuildError> {
+        Ok(Maybe)
+    }
+}
+impl Module for Maybe {
+    type Io<'a> = MaybeIo<'a>;
+    async fn call(&self, _: &Ctx, mut io: MaybeIo<'_>) -> Result<(), NodeError> {
+        io.unset_result_text();
+        Ok(())
+    }
+}
+
+#[test]
+fn a_key_that_may_be_removed_is_not_relied_on_downstream() {
+    // `m` may remove result_text, so `encode`, which needs it, is reported,
+    // even though `w` wrote it first.
+    let e = flow_errors(
+        r#""decode -> w", "w -> m", "m -> encode""#,
+        "w = { module = \"Work\" }\nm = { module = \"Maybe\" }",
+    );
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(e[0].contains("node `encode`: reads `result_text`"), "{e:?}");
+    assert!(e[0].contains("`m` may remove it"), "{e:?}");
+}
+
+const ROUTE: &str = "route = { module = \"Pick\" }\nj = { module = \"J\" }\n";
+
+#[test]
+fn after_a_branch_a_key_must_be_written_on_every_arm() {
+    // `c` doesn't write result_text: when `route` picks `y`, `encode` has none.
+    let e = flow_errors(
+        r#""decode -> route", "route -> w : x", "route -> c : y", "w -> j", "c -> j", "j -> encode""#,
+        &format!("{ROUTE}w = {{ module = \"Work\" }}\nc = {{ module = \"Noop\" }}"),
+    );
+    assert_eq!(
+        e,
+        ["plan `p`, node `encode`: reads `result_text`, but it is not written upstream on every path: the path \
+          through `c` doesn't write it (declare it `opt` if it may be absent)"],
+        "{e:?}"
+    );
+    // Both arms write it: fine.
+    let e = flow_errors(
+        r#""decode -> route", "route -> w : x", "route -> v : y", "w -> j", "v -> j", "j -> encode""#,
+        &format!("{ROUTE}w = {{ module = \"Work\" }}\nv = {{ module = \"Work\" }}"),
+    );
+    assert!(e.is_empty(), "{e:?}");
+}
+
+#[test]
+fn after_a_fork_a_key_written_on_any_path_counts() {
+    let e = flow_errors(
+        r#""decode -> w", "decode -> n", "w -> j", "n -> j", "j -> encode""#,
+        "w = { module = \"Work\" }\nn = { module = \"Noop\" }\nj = { module = \"J\" }",
+    );
+    assert!(e.is_empty(), "{e:?}");
+}
+
+#[test]
+fn after_a_multibranch_only_what_was_written_before_it_counts() {
+    // Both arms write result_text, but the multibranch may choose neither.
+    let e = flow_errors(
+        r#""decode -> mb", "mb -> w : x", "mb -> v : y", "w -> j", "v -> j", "j -> encode""#,
+        "mb = { module = \"Both\" }\nw = { module = \"Work\" }\nv = { module = \"Work\" }\nj = { module = \"J\" }",
+    );
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(e[0].contains("multibranch `mb` may choose none of its arms"), "{e:?}");
+    // Written before the multibranch: fine.
+    let e = flow_errors(
+        r#""decode -> w", "w -> mb", "mb -> a : x", "mb -> b : y", "a -> j", "b -> j", "j -> encode""#,
+        "w = { module = \"Work\" }\nmb = { module = \"Both\" }\na = { module = \"Noop\" }\n\
+         b = { module = \"Noop\" }\nj = { module = \"J\" }",
+    );
+    assert!(e.is_empty(), "{e:?}");
+}
+
+#[test]
+fn a_fork_inside_a_branch_arm_counts_what_any_of_its_paths_wrote() {
+    // Arm `x` forks into `w` and `n` and joins at `j1`: it wrote result_text.
+    // Arm `y` goes through `v`, which writes it too.
+    let links = r#""decode -> route", "route -> f : x", "route -> v : y", "f -> w", "f -> n", "w -> j1", "n -> j1",
+                   "j1 -> j", "v -> j", "j -> encode""#;
+    let nodes = format!(
+        "{ROUTE}f = {{ module = \"Noop\" }}\nw = {{ module = \"Work\" }}\nn = {{ module = \"Noop\" }}\n\
+         j1 = {{ module = \"J\" }}\nv = {{ module = \"Work\" }}"
+    );
+    assert!(flow_errors(links, &nodes).is_empty());
+    // If `v` writes nothing, arm `y` doesn't have it.
+    let e = flow_errors(links, &nodes.replace("v = { module = \"Work\" }", "v = { module = \"Noop\" }"));
+    assert_eq!(e.len(), 1, "{e:?}");
+}
+
+#[test]
+fn optunset_reads_without_requiring_the_key_then_removes_it() {
+    // Nothing writes result_text before `f`: fine, it may be absent there.
+    // After `f` it is gone, so `encode`, which needs it, is reported.
+    let e = flow_errors(r#""decode -> f", "f -> encode""#, "f = { module = \"Fold\" }");
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(e[0].contains("node `encode`: reads `result_text`"), "{e:?}");
+    // Written again after `f`: available to `encode`.
+    let e = flow_errors(
+        r#""decode -> f", "f -> w", "w -> encode""#,
+        "f = { module = \"Fold\" }\nw = { module = \"Work\" }",
+    );
+    assert!(e.is_empty(), "{e:?}");
+}
+
+#[test]
+fn reads_before_the_write_on_the_same_path_are_caught() {
+    let e = flow_errors(
+        r#""decode -> r", "r -> w", "w -> encode""#,
+        "r = { module = \"Reads\" }\nw = { module = \"Work\" }",
+    );
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(e[0].contains("node `r`: reads `result_text`"), "{e:?}");
+}
+
+#[test]
+fn a_join_sees_the_union_of_its_paths() {
+    // One fork path writes result_text, the other does not; after the join it is available.
+    let e = flow_errors(
+        r#""decode -> w", "decode -> r0", "w -> j", "r0 -> j", "j -> encode""#,
+        "w = { module = \"Work\" }\nr0 = { module = \"Clear\" }\nj = { module = \"J\" }",
+    );
+    assert!(e.is_empty(), "{e:?}");
+}
+
+fn assert_reported(text: &str, needle: &str) {
+    let e = errors(text);
+    assert!(e.iter().any(|m| m.contains(needle)), "expected {needle:?} in {e:?}");
+}
+
+#[test]
+fn each_module_kind_must_sit_where_the_plan_allows_it() {
+    let work = r#"work   = { module = "Work", config = { suffix = "!" } }"#;
+    assert_reported(
+        &CHAIN.replace(work, r#"work = { module = "Dec" }"#),
+        "node `work`: a decode module can only be the root",
+    );
+    assert_reported(
+        &CHAIN.replace(work, r#"work = { module = "Err" }"#),
+        "node `work`: a terminal module can only be the plan's terminal",
+    );
+    assert_reported(
+        &CHAIN.replace(r#"error  = { module = "Err" }"#, r#"error = { module = "Work" }"#),
+        "node `error`: the terminal must be a terminal module, `Work` is a module",
+    );
+    assert_reported(
+        &CHAIN.replace(r#"encode = { module = "Enc" }"#, r#"encode = { module = "Work" }"#),
+        "plan `echo`: the plan has no encode node",
+    );
+}
+
+#[test]
+fn labelled_links_belong_to_branches_and_branches_need_labels() {
+    assert_reported(
+        &CHAIN.replace(r#""decode -> work""#, r#""decode -> work : x""#),
+        "node `decode`: has labelled links, so it must be a branch or multibranch module, `Dec` is a decode",
+    );
+    let work = r#"work   = { module = "Work", config = { suffix = "!" } }"#;
+    assert_reported(
+        &CHAIN.replace(work, r#"work = { module = "Pick" }"#),
+        "node `work`: links out of a branch must carry labels",
+    );
+    // A branch at the end of a detached path has nowhere to go.
+    let text = CHAIN
+        .replace(r#""work -> encode""#, r#""work -> encode", "decode -> pick""#)
+        .replace(r#"error  = { module = "Err" }"#, "error = { module = \"Err\" }\npick = { module = \"Pick\" }");
+    assert_reported(&text, "node `pick`: a branch needs at least one labelled link");
+}
+
+#[test]
+fn plans_files_that_cannot_be_read_name_the_path() {
+    let err = PlansFile::load("/nonexistent/plans.toml").unwrap_err().to_string();
+    assert!(err.contains("/nonexistent/plans.toml"), "{err}");
+}

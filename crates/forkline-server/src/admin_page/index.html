@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Forkline plans</title>
+<link rel="icon" href="data:,">
+<style>
+:root { --page:#ffffff; --fg:#1f2328; --muted:#59636e; --line:#d0d7de; --link:#0969da; }
+@media (prefers-color-scheme: dark) { :root { --page:#0d1117; --fg:#e6edf3; --muted:#9198a1; --line:#30363d; --link:#4493f8; } }
+body { margin:0; background:var(--page); color:var(--fg); font:14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width:960px; margin:0 auto; padding:24px 16px; }
+h1 { font-size:20px; margin:0 0 4px; }
+p { margin:0 0 16px; color:var(--muted); }
+table { border-collapse:collapse; width:100%; }
+th, td { text-align:left; padding:8px 12px 8px 0; border-bottom:1px solid var(--line); }
+th { color:var(--muted); font-weight:600; font-size:12px; }
+a { color:var(--link); text-decoration:none; } a:hover { text-decoration:underline; }
+.muted { color:var(--muted); }
+</style>
+</head>
+<body>
+<main>
+<h1>Plans</h1>
+<p>Snapshot {{version}}. Each plan's graph shows its nodes, their contracts and live health.</p>
+<table>
+<thead><tr><th>Plan</th><th>Nodes</th><th>Time budget</th><th>Description</th></tr></thead>
+<tbody>{{rows}}</tbody>
+</table>
+</main>
+</body>
+</html>

@@ -1,0 +1,27 @@
+digraph "quote" {
+  rankdir=LR;
+  node [shape=box, style=rounded, fontname="monospace"];
+  "audit" [label="audit
+Audit", shape=box];
+  "decode" [label="decode
+OrderDecoder", shape=box];
+  "encode" [label="encode
+QuoteEncoder", shape=box];
+  "error" [label="error
+JsonError", shape=box, style=dashed];
+  "express" [label="express
+Delivery", shape=box];
+  "merge" [label="merge
+Rejoin", shape=box];
+  "route" [label="route
+ByFlag", shape=hexagon];
+  "standard" [label="standard
+Delivery", shape=box];
+  "decode" -> "route";
+  "decode" -> "audit";
+  "express" -> "merge";
+  "merge" -> "encode";
+  "route" -> "standard" [label="standard"];
+  "route" -> "express" [label="express"];
+  "standard" -> "merge";
+}

@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}} · Forkline plan</title>
+<link rel="icon" href="data:,">
+<style>
+:root { --page:#ffffff; --fg:#1f2328; --muted:#59636e; --line:#d0d7de; --panel:#f6f8fa; --link:#0969da;
+        --warn:#bf8700; --crit:#cf222e; --ok:#1a7f37; }
+@media (prefers-color-scheme: dark) { :root { --page:#0d1117; --fg:#e6edf3; --muted:#9198a1; --line:#30363d;
+        --panel:#161b22; --link:#4493f8; --warn:#d29922; --crit:#f85149; --ok:#3fb950; } }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--page); color:var(--fg); font:14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { display:flex; flex-wrap:wrap; gap:8px 24px; align-items:baseline; padding:12px 16px; border-bottom:1px solid var(--line); }
+header h1 { font-size:18px; margin:0; }
+header a { color:var(--link); text-decoration:none; font-size:13px; }
+.totals { display:flex; flex-wrap:wrap; gap:4px 20px; font-variant-numeric:tabular-nums; }
+.totals b { font-weight:600; }
+.muted { color:var(--muted); }
+.layout { display:grid; grid-template-columns:minmax(0, 1fr) 360px; min-height:calc(100vh - 54px); }
+@media (max-width: 900px) { .layout { grid-template-columns:minmax(0, 1fr); } }
+.canvas { overflow:auto; padding:8px; }
+aside { border-left:1px solid var(--line); background:var(--panel); padding:16px; overflow:auto; }
+@media (max-width: 900px) { aside { border-left:0; border-top:1px solid var(--line); } }
+aside h2 { font-size:15px; margin:0 0 4px; }
+aside h3 { font-size:12px; color:var(--muted); margin:16px 0 4px; text-transform:uppercase; letter-spacing:.04em; }
+aside table { border-collapse:collapse; width:100%; font-size:13px; }
+aside td, aside th { text-align:left; padding:3px 8px 3px 0; vertical-align:top; border-bottom:1px solid var(--line); }
+aside th { color:var(--muted); font-weight:600; }
+code { font:12px ui-monospace, SFMono-Regular, Menlo, monospace; }
+.legend { font-size:12px; color:var(--muted); margin-top:16px; }
+.legend span { display:inline-block; width:10px; height:10px; border-radius:2px; margin:0 4px 0 10px; vertical-align:-1px; }
+.forkline-plan .node.lvl-warn rect, .forkline-plan .node.lvl-warn polygon { stroke:var(--warn); stroke-width:3; }
+.forkline-plan .node.lvl-crit rect, .forkline-plan .node.lvl-crit polygon { stroke:var(--crit); stroke-width:3; }
+.forkline-plan .node.selected rect, .forkline-plan .node.selected polygon { stroke:var(--link); stroke-width:3; }
+.forkline-plan .node { cursor:pointer; }
+.forkline-plan .stat { fill:var(--muted); font-size:11px; }
+.forkline-plan .link.slowest { stroke-width:3.5; }
+.forkline-plan .node.lvl-warn .stat { fill:var(--warn); }
+.forkline-plan .node.lvl-crit .stat { fill:var(--crit); }
+.forkline-plan .link { pointer-events:stroke; }
+</style>
+</head>
+<body data-version="{{version}}">
+<header>
+  <h1>{{title}}</h1>
+  <span class="muted">snapshot {{version}} · budget {{budget}} ms</span>
+  <div class="totals" id="totals"><span class="muted">Collecting a first reading…</span></div>
+  <a href="../../">All plans</a>
+</header>
+<div class="layout">
+  <div class="canvas">{{svg}}</div>
+  <aside id="panel">
+    <h2>Select a node</h2>
+    <p class="muted">Click a box to see its contract, what it uses, and its live numbers. Hover a link to see the keys it carries.</p>
+    <div class="legend">
+      Colour: p99 or errors
+      <span style="background:var(--warn)"></span>≥ 25% of budget or ≥ 1%
+      <span style="background:var(--crit)"></span>≥ 50% or ≥ 5%
+      <br>Thick link: the slowest path out of each fork, by summed p99 (an approximation: sums of per-node p99 aren't the path's p99). Rates cover the last 5 minutes at most, from when the page opened.
+    </div>
+  </aside>
+</div>
+<script type="application/json" id="plan">{{plan_json}}</script>
+<script src="../../assets/graph.js"></script>
+</body>
+</html>

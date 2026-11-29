@@ -1,0 +1,25 @@
+# Quote an order: price its items and, depending on the delivery speed, quote
+# its shipping, at the same time; add them up and encode JSON.
+[plans.quote]
+root = "decode"
+terminal = "error"
+time_budget_ms = 80
+on_conflict = "error"
+links = [
+  "decode -> price", "decode -> route",
+  "route -> standard : standard", "route -> express : express",
+  "standard -> eta", "express -> eta",
+  "price -> total", "eta -> total",
+  "total -> reply",
+]
+
+[plans.quote.nodes]
+decode   = { module = "OrderDecoder" }
+price    = { module = "Pricing", config = { service = "prices" } }
+route    = { module = "ByDelivery" }
+standard = { module = "Shipping", config = { service = "shipping", speed = "standard" } }
+express  = { module = "Shipping", config = { service = "shipping", speed = "express" } }
+eta      = { module = "Eta" }
+total    = { module = "Total" }
+reply    = { module = "QuoteEncoder" }
+error    = { module = "ErrorEncoder" }

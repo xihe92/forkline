@@ -1,0 +1,14 @@
+# Backends; `orders-backend` serves both on port 9001 for local runs.
+[services.prices]
+kind = "http"
+url = "http://127.0.0.1:9001/"
+timeout_ms = 30
+
+[services.shipping]
+kind = "http"
+url = "http://127.0.0.1:9001/"
+timeout_ms = 40
+retries = 1
+concurrency_limit = 256
+load_shed = true
+breaker = { failures = 20, open_ms = 1000 }

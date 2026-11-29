@@ -1,0 +1,21 @@
+error[E0277]: the trait bound `NoDefault: Default` is not satisfied
+  --> tests/ui/or_default_needs_default.rs:11:16
+   |
+11 |     let _ = io.value_or_default();
+   |                ^^^^^^^^^^^^^^^^ the trait `Default` is not implemented for `NoDefault`
+   |
+note: required by a bound in `Io::<'__fl>::value_or_default`
+  --> tests/ui/or_default_needs_default.rs:4:1
+   |
+ 4 | / forkline::interface! {
+ 5 | |     pub struct Io {
+ 6 | |         inout value: NoDefault,
+ 7 | |     }
+ 8 | | }
+   | |_^ required by this bound in `Io::<'__fl>::value_or_default`
+   = note: this error originates in the macro `forkline::interface` (in Nightly builds, run with -Z macro-backtrace for more info)
+help: consider annotating `NoDefault` with `#[derive(Default)]`
+   |
+ 2 + #[derive(Default)]
+ 3 | pub struct NoDefault;
+   |
