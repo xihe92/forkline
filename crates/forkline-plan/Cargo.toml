@@ -25,6 +25,7 @@ bytes.workspace = true
 forkline-macros.workspace = true
 serde_json.workspace = true
 criterion.workspace = true
+proptest.workspace = true
 
 [[bench]]
 name = "layout"

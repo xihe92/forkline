@@ -800,6 +800,7 @@ dependencies = [
  "forkline-core",
  "forkline-macros",
  "petgraph",
+ "proptest",
  "serde",
  "serde_json",
  "thiserror",
