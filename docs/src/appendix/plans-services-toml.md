@@ -18,6 +18,7 @@ node's `config` table, which belongs to the module.
 | `terminal` | string | required | Node that answers when the plan fails; runs a terminal module |
 | `time_budget_ms` | integer | `1000` | Time a request may take, from when it was received |
 | `on_conflict` | `"error"` or `"drop"` | `"error"` | What a join does with a key several paths changed that it didn't write |
+| `choice_cases` | integer | `1024` | Most combinations of branch choices the data check tries for one read it can't settle at once; `0` tries none (see [What is checked](../core/plans.md#what-is-checked-when-a-plan-loads)) |
 | `links` | list of strings | `[]` | `"from -> to"`, or `"from -> to : label"` out of a branch |
 | `nodes` | table | required | Nodes by name |
 

@@ -82,7 +82,7 @@ fn every_plans_and_services_key_is_documented() {
     use forkline_services::{BreakerConfig, ServicesFile, StackConfig};
 
     let plans = forkline::plan::PlansFile::load(format!("{}/plans.toml", env!("CARGO_MANIFEST_DIR"))).unwrap();
-    let PlanConfig { root: _, terminal: _, time_budget_ms: _, on_conflict, links: _, nodes } =
+    let PlanConfig { root: _, terminal: _, time_budget_ms: _, on_conflict, choice_cases: _, links: _, nodes } =
         plans.plans["quote"].clone();
     let NodeConfig { module: _, rename: _, config: _, spawn: _ } = nodes["decode"].clone();
     match on_conflict {
@@ -114,6 +114,7 @@ fn every_plans_and_services_key_is_documented() {
             "terminal",
             "time_budget_ms",
             "on_conflict",
+            "choice_cases",
             "links",
             "nodes",
             "module",

@@ -555,8 +555,13 @@ fn flow_errors(links: &str, nodes: &str) -> Vec<String> {
 }
 
 fn flow_errors_on(links: &str, nodes: &str, on_conflict: &str) -> Vec<String> {
+    flow_errors_with(links, nodes, &format!("on_conflict = \"{on_conflict}\""))
+}
+
+/// `settings`: plan-level lines, such as `choice_cases = 4`.
+fn flow_errors_with(links: &str, nodes: &str, settings: &str) -> Vec<String> {
     let text = format!(
-        "[plans.p]\nroot = \"decode\"\nterminal = \"error\"\non_conflict = \"{on_conflict}\"\nlinks = [{links}]\n[plans.p.nodes]\n\
+        "[plans.p]\nroot = \"decode\"\nterminal = \"error\"\n{settings}\nlinks = [{links}]\n[plans.p.nodes]\n\
          decode = {{ module = \"Dec\" }}\nencode = {{ module = \"Enc\" }}\nerror = {{ module = \"Err\" }}\n{nodes}"
     );
     let file = PlansFile::from_toml_str(&text).unwrap();
@@ -668,8 +673,8 @@ fn after_a_branch_a_key_must_be_written_on_every_arm() {
     );
     assert_eq!(
         e,
-        ["plan `p`, node `encode`: reads `result_text`, but it is not written upstream on every path: the path \
-          through `c` may not have it (declare it `opt` if it may be absent)"],
+        ["plan `p`, node `encode`: reads `result_text`, but when `route` picks `y`, nothing on the way writes it \
+          (declare it `opt` if it may be absent)"],
         "{e:?}"
     );
     // Both arms write it: fine.
@@ -705,7 +710,7 @@ fn after_a_multibranch_a_key_every_arm_writes_counts() {
     // An arm that doesn't write it: chosen alone, `j` doesn't have it.
     let e = flow_errors(links, &nodes.replace("v = { module = \"Work\" }", "v = { module = \"Noop\" }"));
     assert_eq!(e.len(), 1, "{e:?}");
-    assert!(e[0].contains("the path through `v` may not have it"), "{e:?}");
+    assert!(e[0].contains("when `mb` picks only `y`, nothing on the way writes it"), "{e:?}");
     // Written before the multibranch: fine.
     let e = flow_errors(
         r#""decode -> w", "w -> mb", "mb -> a : x", "mb -> b : y", "a -> j", "b -> j", "j -> encode""#,
@@ -898,6 +903,146 @@ fn branch_arms_nested_in_a_shared_arm_may_meet_at_an_ordinary_node() {
          n = { module = \"Work\" }\nother = { module = \"Work\" }",
     );
     assert!(e.is_empty(), "{e:?}");
+}
+
+/// `route` sends arm `x` through join `j` and arm `y` straight to `j2`, which
+/// `j` feeds. `decode` also forks a path straight into `j`.
+const CROSSED: &str = r#""decode -> route", "decode -> j", "route -> std : x", "route -> exp : y", "std -> j",
+                         "exp -> j2", "j -> j2", "j2 -> encode""#;
+
+#[test]
+fn a_branch_whose_arms_reach_a_read_through_two_joins_is_tried_arm_by_arm() {
+    // With `x`, `std`'s write reaches `j`, and `j2` gets only `j`'s path.
+    // With `y`, `j` gets only `decode`'s path, and `j2` merges it with
+    // `exp`'s write. Either way `encode` has result_text, though after `j`
+    // alone it is not sure to be there.
+    let nodes =
+        format!("{ROUTE}std = {{ module = \"Work\" }}\nexp = {{ module = \"Work\" }}\nj2 = {{ module = \"J\" }}");
+    assert_eq!(flow_errors(CROSSED, &nodes), Vec::<String>::new());
+    // `exp` doesn't write it: choosing `y` leaves it missing, and the message
+    // says so.
+    let e = flow_errors(CROSSED, &nodes.replace("exp = { module = \"Work\" }", "exp = { module = \"Noop\" }"));
+    assert_eq!(
+        e,
+        ["plan `p`, node `encode`: reads `result_text`, but when `route` picks `y`, the path through `exp` may not \
+          have it (declare it `opt` if it may be absent)"]
+    );
+}
+
+#[test]
+fn a_rejected_read_names_the_multibranch_arms_it_was_tried_with() {
+    let links = r#""decode -> mb", "mb -> w : x", "mb -> v : y", "w -> j", "v -> j", "j -> encode""#;
+    let nodes =
+        "mb = { module = \"Both\" }\nw = { module = \"Work\" }\nv = { module = \"Noop\" }\nj = { module = \"J\" }";
+    let e = flow_errors(links, nodes);
+    assert_eq!(
+        e,
+        ["plan `p`, node `encode`: reads `result_text`, but when `mb` picks only `y`, nothing on the way writes it \
+          (declare it `opt` if it may be absent)"]
+    );
+    // Under "drop", both arms writing it lose it when both are chosen.
+    let e = flow_errors_on(links, &nodes.replace("v = { module = \"Noop\" }", "v = { module = \"Work\" }"), "drop");
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(e[0].contains("when `mb` picks `x` and `y`, it may change on more than one path"), "{e:?}");
+}
+
+#[test]
+fn a_choice_a_case_has_made_unreachable_is_not_tried() {
+    // When `a` picks `y`, `b` never runs, so the case is just `a` picking `y`.
+    let e = flow_errors(
+        r#""decode -> a", "a -> b : x", "a -> q : y", "b -> w : x", "b -> v : y", "w -> j", "v -> j", "q -> j",
+           "j -> encode""#,
+        "a = { module = \"Pick\" }\nb = { module = \"Pick\" }\nw = { module = \"Work\" }\nv = { module = \"Work\" }\n\
+         q = { module = \"Noop\" }\nj = { module = \"J\" }",
+    );
+    assert_eq!(
+        e,
+        ["plan `p`, node `encode`: reads `result_text`, but when `a` picks `y`, nothing on the way writes it \
+          (declare it `opt` if it may be absent)"]
+    );
+}
+
+#[test]
+fn a_multibranch_that_picks_no_arm_stops_its_path_while_a_join_further_on_runs() {
+    // `w`'s write reaches `j` only through `mb`. Picking no arm, or only `y`,
+    // leaves `j` with `n`'s path alone.
+    let e = flow_errors(
+        r#""decode -> w", "decode -> n", "w -> mb", "mb -> j : x", "mb -> leaf : y", "n -> j", "j -> encode""#,
+        "w = { module = \"Work\" }\nn = { module = \"Noop\" }\nmb = { module = \"Both\" }\nleaf = { module = \"Noop\" }\n\
+         j = { module = \"J\" }",
+    );
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(e[0].contains("when `mb` picks no arm, nothing on the way writes it"), "{e:?}");
+}
+
+#[test]
+fn choices_are_fixed_one_after_another() {
+    // Arm `x` of `a` holds the crossed joins, behind fork `f`; arm `y` writes
+    // the key itself. Settling the read needs `a` and then `route` fixed.
+    let e = flow_errors(
+        r#""decode -> a", "a -> f : x", "a -> v : y", "f -> route", "f -> j", "route -> std : x",
+           "route -> exp : y", "std -> j", "exp -> j2", "j -> j2", "j2 -> m", "v -> m", "m -> encode""#,
+        &format!(
+            "{ROUTE}a = {{ module = \"Pick\" }}\nf = {{ module = \"Noop\" }}\nv = {{ module = \"Work\" }}\n\
+             std = {{ module = \"Work\" }}\nexp = {{ module = \"Work\" }}\nj2 = {{ module = \"J\" }}\n\
+             m = {{ module = \"Noop\" }}"
+        ),
+    );
+    assert!(e.is_empty(), "{e:?}");
+}
+
+#[test]
+fn a_choice_that_cant_reach_the_read_is_not_named() {
+    // `side` runs on a path of its own that ends at `s1` or `s2`.
+    let nodes = format!(
+        "{ROUTE}std = {{ module = \"Work\" }}\nexp = {{ module = \"Noop\" }}\nj2 = {{ module = \"J\" }}\n\
+         side = {{ module = \"Pick\" }}\ns1 = {{ module = \"Noop\" }}\ns2 = {{ module = \"Noop\" }}"
+    );
+    let links = format!(r#"{CROSSED}, "decode -> side", "side -> s1 : x", "side -> s2 : y""#);
+    let e = flow_errors(&links, &nodes);
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(e[0].contains("but when `route` picks `y`, the path through"), "{e:?}");
+}
+
+#[test]
+fn a_case_merges_at_a_joins_owner_in_the_whole_plan() {
+    // With `x`, `w` writes result_text and forks: one path goes straight to
+    // `j`, the other through `j1` and `v`, which writes it again. `j`'s owner
+    // is `route`, where the map has no result_text, so both values are
+    // changes and conflict; under "drop" the key is lost. (Merging at `w`,
+    // where the case's own paths part, would wrongly count `w`'s value as
+    // unchanged.)
+    let links = r#""decode -> route", "route -> w : x", "route -> j1 : y", "w -> j1", "w -> j", "j1 -> v", "v -> j",
+                   "j -> encode""#;
+    let nodes = "route = { module = \"Pick\" }\nw = { module = \"Work\" }\nj1 = { module = \"J\" }\n\
+                 v = { module = \"Work\" }\nj = { module = \"J\" }";
+    let e = flow_errors_on(links, nodes, "drop");
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(e[0].contains("when `route` picks `x`, it may change on more than one path"), "{e:?}");
+    // Under "error", the conflict fails the request instead.
+    assert!(flow_errors(links, nodes).is_empty());
+}
+
+#[test]
+fn choice_cases_caps_the_cases_tried_for_one_read() {
+    let nodes =
+        format!("{ROUTE}std = {{ module = \"Work\" }}\nexp = {{ module = \"Work\" }}\nj2 = {{ module = \"J\" }}");
+    // Two cases are needed; one is allowed.
+    let e = flow_errors_with(CROSSED, &nodes, "choice_cases = 1");
+    assert_eq!(
+        e,
+        ["plan `p`, node `encode`: reads `result_text`, but it is not written upstream on every path: the path \
+          through `j` may not have it (stopped after `choice_cases` = 1 cases of branch choices; raise it, or \
+          declare it `opt` if it may be absent)"]
+    );
+    assert!(flow_errors_with(CROSSED, &nodes, "choice_cases = 2").is_empty());
+    // 0 turns the cases off: the quick rules alone decide.
+    let e = flow_errors_with(CROSSED, &nodes, "choice_cases = 0");
+    assert_eq!(
+        e,
+        ["plan `p`, node `encode`: reads `result_text`, but it is not written upstream on every path: the path \
+          through `j` may not have it (declare it `opt` if it may be absent)"]
+    );
 }
 
 fn assert_reported(text: &str, needle: &str) {

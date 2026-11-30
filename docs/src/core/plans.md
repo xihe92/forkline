@@ -46,6 +46,7 @@ The modules themselves are in [Modules](modules.md), and the branch in
 | `terminal` | string | required | Node that answers when the plan fails (a terminal module) |
 | `time_budget_ms` | integer | `1000` | Time a request may take, from when it was received |
 | `on_conflict` | `"error"` or `"drop"` | `"error"` | What a join does with a key several paths changed and the join didn't resolve |
+| `choice_cases` | integer | `1024` | Most combinations of branch choices the data check tries for one read it can't settle at once; `0` tries none (see [What is checked](#what-is-checked-when-a-plan-loads)) |
 | `links` | list of strings | `[]` | Edges: `"from -> to"`, or `"from -> to : label"` out of a branch |
 | `nodes` | table | required | Nodes by name |
 
@@ -123,9 +124,23 @@ Data rules:
   incoming link and where the paths parted. The terminal is exempt: it can
   run after a failure anywhere.
 
-  The check is exact for most plans. In a few it rejects a read that is
-  always fine, because telling needs knowing which arm a branch took past
-  where its arms meet. Declare such a key `opt`.
+  These rules look at each node once, so where two links lack a key because
+  of the same branch choice, they can't tell that the key always arrives. A
+  read they reject is tried again with each combination of the branch and
+  multibranch choices before it, up to the plan's `choice_cases` (1,024 by
+  default): it is rejected only if one combination leaves the key missing,
+  and the message names it:
+
+  ```text
+  plan `quote`, node `total`: reads `price`, but when `route` picks `express`,
+  nothing on the way writes it (declare it `opt` if it may be absent)
+  ```
+
+  Past `choice_cases`, the read is rejected, and the message says the check
+  stopped there. Under `on_conflict = "drop"`, a few plans are still rejected
+  although the read always finds its key: the check counts two writes that
+  reach a join as a conflict when the same value always arrives. Declare
+  such a key `opt`.
 
 Warnings don't reject the plan; they are logged when it loads and printed by
 `check`, and flag shapes that are almost always mistakes:

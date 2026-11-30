@@ -91,6 +91,10 @@ fn default_time_budget_ms() -> u64 {
     1000
 }
 
+fn default_choice_cases() -> usize {
+    1024
+}
+
 /// One plan.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -105,6 +109,12 @@ pub struct PlanConfig {
     /// Merge-conflict policy.
     #[serde(default)]
     pub on_conflict: OnConflict,
+    /// When the data check can't show at once that a node's `in` key is
+    /// there, it tries each combination of the branch and multibranch choices
+    /// before the node, up to this many. Past it, or at 0, the read is
+    /// rejected.
+    #[serde(default = "default_choice_cases")]
+    pub choice_cases: usize,
     /// Edges, as `"from -> to"` or `"from -> to : label"`.
     #[serde(default)]
     pub links: Vec<String>,

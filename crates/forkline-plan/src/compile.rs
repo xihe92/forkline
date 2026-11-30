@@ -496,6 +496,11 @@ fn check_positions(
 /// counts. Links that come through the same arm are combined first, by that
 /// arm's own dominating node. A node that may remove a key leaves nothing to
 /// rely on. The terminal is exempt: it can run after a failure anywhere.
+///
+/// These rules look at each node once, so they can't tell that two links
+/// lacking a key depend on the same choice. A read they reject is tried again
+/// with each combination of the branch and multibranch choices before it
+/// (see [`Data::every_choice`]), up to the plan's `choice_cases`.
 fn check_data_flow(
     name: &str,
     plan: &PlanConfig,
@@ -511,6 +516,7 @@ fn check_data_flow(
     let contract = |i: usize| entry(i).map(|e| e.contract()).unwrap_or(&[]);
     let kind = |i: usize| entry(i).map(|e| e.kind());
     let partial = |i: usize| entry(i).is_some_and(|e| e.partial());
+    let slots = |i: usize| bindings.get(i).map_or(&[][..], |b| &b[..]);
 
     let order = topo_order(graph);
     let flow = Flow::new(graph, &order);
@@ -519,8 +525,7 @@ fn check_data_flow(
         (0..n)
             .map(|i| {
                 let mut t = FixedBitSet::with_capacity(keys.len());
-                let slots = bindings.get(i).map_or(&[][..], |b| &b[..]);
-                for (spec, &slot) in contract(i).iter().zip(slots) {
+                for (spec, &slot) in contract(i).iter().zip(slots(i)) {
                     if pick(spec.access) {
                         t.insert(slot as usize);
                     }
@@ -530,144 +535,396 @@ fn check_data_flow(
             .collect()
     };
     let touches = keys_where(&|a| a.writes());
-    let removals =
-        keys_where(&|a| matches!(a, Access::Unset | Access::OptUnset | Access::OutUnset | Access::InOutUnset));
-    let meeting = Meeting {
+    let removals = keys_where(&removes);
+    let data = Data {
+        contract: &contract,
+        slots: &slots,
+        keys: keys.len(),
         touches: &touches,
         removals: &removals,
         drop: plan.on_conflict == OnConflict::Drop,
-        kind: &kind,
         partial: &partial,
+        owners: &flow.idom,
+        order: &order,
+        kind: &kind,
     };
 
-    let mut available_out = vec![FixedBitSet::with_capacity(keys.len()); n];
+    let (seen, left) = data.available(graph, &flow, &kind);
     for &i in &order {
-        let available = match flow.idom.get(i).copied().flatten() {
-            Some(d) if graph.parents[i].len() >= 2 && kind(i) == Some(NodeKind::Join) => {
-                flow.meet(d, i, &graph.parents[i], &available_out, &meeting)
-            }
-            // A node that isn't a join gets one path, through any of its links.
-            _ if graph.parents[i].len() >= 2 => {
-                let mut a = available_out[graph.parents[i][0]].clone();
-                for &p in &graph.parents[i][1..] {
-                    a.intersect_with(&available_out[p]);
-                }
-                a
-            }
-            _ => {
-                let mut a = FixedBitSet::with_capacity(keys.len());
-                for &p in &graph.parents[i] {
-                    a.union_with(&available_out[p]);
-                }
-                a
-            }
-        };
-        let mut available = available;
-        let slots = bindings.get(i).map_or(&[][..], |b| &b[..]);
-        // A join's own reads run in `on_path`, before the merge, on each
-        // path's map and on the map where the paths parted.
-        let owner = flow.idom.get(i).copied().flatten();
-        let join_sees = |slot: usize| -> Result<(), String> {
-            if let Some(&p) = graph.parents[i].iter().find(|&&p| !available_out[p].contains(slot)) {
-                return Err(format!("the path through `{}` doesn't have it", graph.names[p]));
-            }
-            match owner {
-                Some(d) if !available_out[d].contains(slot) => Err(format!(
-                    "`merged` holds the map where the paths parted, at `{}`, which doesn't have it",
-                    graph.names[d]
-                )),
-                _ => Ok(()),
-            }
-        };
+        if i == graph.terminal {
+            continue;
+        }
         let is_join = kind(i) == Some(NodeKind::Join);
-        if i != graph.terminal {
-            for (spec, &slot) in contract(i).iter().zip(slots) {
-                if spec.access == Access::In
-                    && is_join
-                    && let Err(why) = join_sees(slot as usize)
-                {
-                    let key = keys.info(slot).map_or(spec.name, |k| &*k.name);
-                    diags.push(Diagnostic::node(
-                        name,
-                        &graph.names[i],
-                        format!(
-                            "reads `{key}` in `on_path`, before the paths are merged, but {why} (read it as `opt`, \
-                             or read it in a node after the join, which sees the merged map)"
-                        ),
-                    ));
-                } else if spec.access == Access::In && !is_join && !available.contains(slot as usize) {
-                    let key = keys.info(slot).map_or(spec.name, |k| &*k.name);
-                    let removes = |p: usize| {
-                        let bound = bindings.get(p).map_or(&[][..], |b| &b[..]);
-                        contract(p).iter().zip(bound).any(|(spec, &s)| {
-                            s == slot
-                                && matches!(
-                                    spec.access,
-                                    Access::Unset | Access::OptUnset | Access::OutUnset | Access::InOutUnset
-                                )
-                        })
-                    };
-                    let why = explain(graph, &available_out, &removes, meeting.drop, i, slot);
-                    diags.push(Diagnostic::node(
-                        name,
-                        &graph.names[i],
-                        format!(
-                            "reads `{key}`, but it is not written upstream on every path{why} \
-                             (declare it `opt` if it may be absent)"
-                        ),
-                    ));
-                }
+        for (spec, &slot) in contract(i).iter().zip(slots(i)) {
+            if spec.access != Access::In {
+                continue;
             }
-        }
-        for (spec, &slot) in contract(i).iter().zip(slots) {
-            match spec.access {
-                Access::Out | Access::InOut => available.insert(slot as usize),
-                // A node that may remove the key leaves nothing to rely on.
-                Access::Unset | Access::OptUnset | Access::OutUnset | Access::InOutUnset => {
-                    available.set(slot as usize, false);
+            let Some(why) = data.misses(graph, &seen, &left, i, slot as usize) else {
+                continue;
+            };
+            let verdict = match plan.choice_cases {
+                0 => Verdict::Off,
+                cap => match data.every_choice(graph, i, slot as usize, cap) {
+                    // No choice before it: the rules above already said why.
+                    Verdict::Fails { case, .. } if case.is_empty() => Verdict::Off,
+                    verdict => verdict,
+                },
+            };
+            let key = keys.info(slot).map_or(spec.name, |k| &*k.name);
+            let message = match (verdict, is_join) {
+                (Verdict::Fine, _) => continue,
+                (Verdict::Fails { case, why }, false) => {
+                    let why = if why.is_empty() { "nothing on the way writes it".to_owned() } else { why };
+                    format!("reads `{key}`, but when {case}, {why} (declare it `opt` if it may be absent)")
                 }
-                Access::In | Access::Opt => {}
-            }
+                (Verdict::Fails { case, why }, true) => format!(
+                    "reads `{key}` in `on_path`, before the paths are merged, but when {case}, {why} (read it as \
+                     `opt`, or read it in a node after the join, which sees the merged map)"
+                ),
+                (verdict, false) => {
+                    let why = if why.is_empty() { why } else { format!(": {why}") };
+                    format!(
+                        "reads `{key}`, but it is not written upstream on every path{why} ({}declare it `opt` if it \
+                         may be absent)",
+                        verdict.stopped(plan.choice_cases)
+                    )
+                }
+                (verdict, true) => format!(
+                    "reads `{key}` in `on_path`, before the paths are merged, but {why} ({}read it as `opt`, or read \
+                     it in a node after the join, which sees the merged map)",
+                    verdict.stopped(plan.choice_cases)
+                ),
+            };
+            diags.push(Diagnostic::node(name, &graph.names[i], message));
         }
-        available_out[i] = available;
     }
 }
 
-/// Why `slot` isn't available at node `i`: walk back through single links to
-/// the node that removed it, or to the meeting point where a path lacks it.
-fn explain(
-    graph: &PlanGraph,
-    available_out: &[FixedBitSet],
-    removes: &dyn Fn(usize) -> bool,
+/// Whether a node with this access may remove the key.
+fn removes(access: Access) -> bool {
+    matches!(access, Access::Unset | Access::OptUnset | Access::OutUnset | Access::InOutUnset)
+}
+
+/// What trying every choice found for one read.
+enum Verdict {
+    /// Every case has the key.
+    Fine,
+    /// The first case found without it, and why.
+    Fails { case: String, why: String },
+    /// More cases than `choice_cases` allows.
+    TooMany,
+    /// Not tried (`choice_cases = 0`), or no choice comes before the read.
+    Off,
+}
+
+impl Verdict {
+    /// The clause a message carries when the cases weren't all tried.
+    fn stopped(&self, cap: usize) -> String {
+        match self {
+            Verdict::TooMany => format!("stopped after `choice_cases` = {cap} cases of branch choices; raise it, or "),
+            _ => String::new(),
+        }
+    }
+}
+
+/// What the data check knows about a plan, whichever arms a case keeps.
+struct Data<'a> {
+    contract: &'a dyn Fn(usize) -> &'static [KeySpec],
+    slots: &'a dyn Fn(usize) -> &'a [Slot],
+    keys: usize,
+    touches: &'a [FixedBitSet],
+    removals: &'a [FixedBitSet],
     drop: bool,
-    i: usize,
-    slot: Slot,
-) -> String {
-    let mut cur = i;
-    for _ in 0..graph.names.len() {
-        match graph.parents[cur].as_slice() {
-            [] => break,
-            [p] => {
-                if removes(*p) {
-                    return format!(": `{}` may remove it", graph.names[*p]);
+    partial: &'a dyn Fn(usize) -> bool,
+    /// Each join's owner in the whole plan: at run time a join merges against
+    /// the map there, whichever arms ran.
+    owners: &'a [Option<usize>],
+    /// The whole plan's nodes in topological order; it holds for any case.
+    order: &'a [usize],
+    kind: &'a dyn Fn(usize) -> Option<NodeKind>,
+}
+
+impl Data<'_> {
+    /// The keys surely in the map when each node runs, and after it.
+    fn available(
+        &self,
+        graph: &PlanGraph,
+        flow: &Flow<'_>,
+        kind: &dyn Fn(usize) -> Option<NodeKind>,
+    ) -> (Vec<FixedBitSet>, Vec<FixedBitSet>) {
+        let n = graph.names.len();
+        let meeting =
+            Meeting { touches: self.touches, removals: self.removals, drop: self.drop, kind, partial: self.partial };
+        let mut seen = vec![FixedBitSet::with_capacity(self.keys); n];
+        let mut left = vec![FixedBitSet::with_capacity(self.keys); n];
+        for &i in self.order {
+            let parents = &graph.parents[i];
+            let mut available = match self.owners.get(i).copied().flatten() {
+                Some(d) if parents.len() >= 2 && kind(i) == Some(NodeKind::Join) => {
+                    flow.meet(d, i, parents, &left, &meeting)
                 }
-                cur = *p;
+                // A node that isn't a join gets one path, through any of its links.
+                _ if parents.len() >= 2 => {
+                    let mut a = left[parents[0]].clone();
+                    for &p in &parents[1..] {
+                        a.intersect_with(&left[p]);
+                    }
+                    a
+                }
+                _ => {
+                    let mut a = FixedBitSet::with_capacity(self.keys);
+                    for &p in parents {
+                        a.union_with(&left[p]);
+                    }
+                    a
+                }
+            };
+            seen[i] = available.clone();
+            for (spec, &slot) in (self.contract)(i).iter().zip((self.slots)(i)) {
+                if spec.access.promises() {
+                    available.insert(slot as usize);
+                } else if removes(spec.access) {
+                    // A node that may remove the key leaves nothing to rely on.
+                    available.set(slot as usize, false);
+                }
             }
-            many => {
-                if let Some(&p) = many.iter().find(|&&p| !available_out[p].contains(slot as usize)) {
-                    return format!(": the path through `{}` may not have it", graph.names[p]);
+            left[i] = available;
+        }
+        (seen, left)
+    }
+
+    /// Why node `i`'s `in` read of `slot` may find nothing (empty when there
+    /// is nothing more to say), or `None` when it is sure to find it. A join
+    /// reads in `on_path`, before the merge, on each path's map and on the
+    /// map where the paths parted.
+    fn misses(
+        &self,
+        graph: &PlanGraph,
+        seen: &[FixedBitSet],
+        left: &[FixedBitSet],
+        i: usize,
+        slot: usize,
+    ) -> Option<String> {
+        if (self.kind)(i) != Some(NodeKind::Join) {
+            return (!seen[i].contains(slot)).then(|| self.explain(graph, left, i, slot));
+        }
+        if let Some(&p) = graph.parents[i].iter().find(|&&p| !left[p].contains(slot)) {
+            return Some(format!("the path through `{}` doesn't have it", graph.names[p]));
+        }
+        match self.owners.get(i).copied().flatten() {
+            Some(d) if !left[d].contains(slot) => Some(format!(
+                "`merged` holds the map where the paths parted, at `{}`, which doesn't have it",
+                graph.names[d]
+            )),
+            _ => None,
+        }
+    }
+
+    /// Why `slot` isn't available at node `i`: walk back through single links
+    /// to the node that removed it, or to the meeting point where a path
+    /// lacks it. Empty when the walk finds neither.
+    fn explain(&self, graph: &PlanGraph, left: &[FixedBitSet], i: usize, slot: usize) -> String {
+        let mut cur = i;
+        for _ in 0..graph.names.len() {
+            match graph.parents[cur].as_slice() {
+                [] => break,
+                [p] => {
+                    if self.removals[*p].contains(slot) {
+                        return format!("`{}` may remove it", graph.names[*p]);
+                    }
+                    cur = *p;
                 }
-                // Every link has it: only a conflict can lose it.
-                if drop {
-                    return ": it may change on more than one path, and with on_conflict = \"drop\" a key that \
-                            conflicts is removed"
-                        .to_owned();
+                many => {
+                    if let Some(&p) = many.iter().find(|&&p| !left[p].contains(slot)) {
+                        return format!("the path through `{}` may not have it", graph.names[p]);
+                    }
+                    // Every link has it: only a conflict can lose it.
+                    if self.drop {
+                        return "it may change on more than one path, and with on_conflict = \"drop\" a key that \
+                                conflicts is removed"
+                            .to_owned();
+                    }
+                    break;
                 }
+            }
+        }
+        String::new()
+    }
+
+    /// Try node `i`'s read of `slot` under each combination of the choices
+    /// before it. A case fixes what some branches and multibranches pick: the
+    /// arms they don't pick are cut, and so is whatever no longer runs. A
+    /// multibranch with its arms picked runs them all, like a fork. Choices
+    /// are fixed in topological order, and only those that still run and
+    /// still lead to `i`: a branch inside an arm not taken adds no cases.
+    /// When every choice before `i` is fixed, the rules above are checked on
+    /// what is left. At most `cap` cases are tried.
+    fn every_choice(&self, graph: &PlanGraph, i: usize, slot: usize, cap: usize) -> Verdict {
+        let mut kept: Vec<Vec<bool>> = graph.children.iter().map(|c| vec![true; c.len()]).collect();
+        let mut fixed = vec![false; graph.names.len()];
+        let mut picks = Vec::new();
+        let mut cases = 0;
+        self.try_case(graph, i, slot, cap, &mut kept, &mut fixed, &mut picks, &mut cases)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_case(
+        &self,
+        graph: &PlanGraph,
+        i: usize,
+        slot: usize,
+        cap: usize,
+        kept: &mut Vec<Vec<bool>>,
+        fixed: &mut Vec<bool>,
+        picks: &mut Vec<usize>,
+        cases: &mut usize,
+    ) -> Verdict {
+        let case = cut(graph, kept);
+        let leads_to_i = case.leading_to(i);
+        let next = self.order.iter().copied().find(|&c| {
+            !fixed[c]
+                && (self.kind)(c).is_some_and(NodeKind::is_branching)
+                && leads_to_i.contains(c)
+                && !graph.children[c].is_empty()
+        });
+        let Some(c) = next else {
+            *cases += 1;
+            if *cases > cap {
+                return Verdict::TooMany;
+            }
+            if !leads_to_i.contains(i) {
+                return Verdict::Fine; // `i` doesn't run in this case
+            }
+            let order: Vec<usize> = self.order.to_vec();
+            let flow = Flow::new(&case, &order);
+            let multi = |x: usize| (self.kind)(x) == Some(NodeKind::MultiBranch);
+            // A multibranch whose arms are picked runs them all, like a fork.
+            let kind = |x: usize| if fixed[x] && multi(x) { Some(NodeKind::Module) } else { (self.kind)(x) };
+            let (seen, left) = self.available(&case, &flow, &kind);
+            return match self.misses(&case, &seen, &left, i, slot) {
+                None => Verdict::Fine,
+                Some(why) => Verdict::Fails { case: describe(graph, kept, picks, &multi), why },
+            };
+        };
+        let arms = graph.children[c].len();
+        let options: Box<dyn Iterator<Item = Vec<bool>>> = if (self.kind)(c) == Some(NodeKind::Branch) {
+            Box::new((0..arms).map(move |a| (0..arms).map(|b| a == b).collect()))
+        } else {
+            // Every set of arms, none included. Past 63 arms, the cap stops it.
+            let sets = if arms >= 64 { u64::MAX } else { (1u64 << arms) - 1 };
+            Box::new((0..=sets).map(move |set| (0..arms).map(|b| b < 64 && set >> b & 1 == 1).collect()))
+        };
+        fixed[c] = true;
+        picks.push(c);
+        let saved = kept[c].clone();
+        let mut verdict = Verdict::Fine;
+        for option in options {
+            kept[c] = option;
+            verdict = self.try_case(graph, i, slot, cap, kept, fixed, picks, cases);
+            if !matches!(verdict, Verdict::Fine) {
                 break;
             }
         }
+        kept[c] = saved;
+        picks.pop();
+        fixed[c] = false;
+        verdict
     }
-    String::new()
+}
+
+/// The plan with the links `kept` marks, less what the root no longer
+/// reaches. Node indexes are unchanged; links keep their order.
+fn cut(graph: &PlanGraph, kept: &[Vec<bool>]) -> PlanGraph {
+    let n = graph.names.len();
+    let mut runs = FixedBitSet::with_capacity(n);
+    runs.insert(graph.root);
+    let mut stack = vec![graph.root];
+    while let Some(x) = stack.pop() {
+        for ((c, _), &keep) in graph.children[x].iter().zip(&kept[x]) {
+            if keep && !runs.put(*c) {
+                stack.push(*c);
+            }
+        }
+    }
+    let children: Vec<Vec<(usize, Option<String>)>> = (0..n)
+        .map(|x| {
+            if !runs.contains(x) {
+                return Vec::new();
+            }
+            graph.children[x].iter().zip(&kept[x]).filter(|&(_, &keep)| keep).map(|(edge, _)| edge.clone()).collect()
+        })
+        .collect();
+    let parents = (0..n)
+        .map(|x| {
+            graph.parents[x]
+                .iter()
+                .copied()
+                .filter(|&p| runs.contains(p) && children[p].iter().any(|(c, _)| *c == x))
+                .collect()
+        })
+        .collect();
+    PlanGraph { names: graph.names.clone(), children, parents, root: graph.root, terminal: graph.terminal }
+}
+
+impl PlanGraph {
+    /// The nodes that run and can reach `i` through the links there are
+    /// (`i` itself included, when it runs).
+    fn leading_to(&self, i: usize) -> FixedBitSet {
+        let mut runs = FixedBitSet::with_capacity(self.names.len());
+        runs.insert(self.root);
+        let mut stack = vec![self.root];
+        while let Some(x) = stack.pop() {
+            for (c, _) in &self.children[x] {
+                if !runs.put(*c) {
+                    stack.push(*c);
+                }
+            }
+        }
+        let mut to_i = FixedBitSet::with_capacity(self.names.len());
+        if !runs.contains(i) {
+            return to_i;
+        }
+        to_i.insert(i);
+        let mut stack = vec![i];
+        while let Some(x) = stack.pop() {
+            for &p in &self.parents[x] {
+                if runs.contains(p) && !to_i.put(p) {
+                    stack.push(p);
+                }
+            }
+        }
+        to_i
+    }
+}
+
+/// "`route` picks `y`, then `mb` picks `a` and `b`": the choices a case fixed.
+fn describe(graph: &PlanGraph, kept: &[Vec<bool>], picks: &[usize], multi: &dyn Fn(usize) -> bool) -> String {
+    let named = |labels: &[&str]| -> String {
+        let quoted: Vec<String> = labels.iter().map(|l| format!("`{l}`")).collect();
+        match quoted.split_last() {
+            Some((last, [])) => last.clone(),
+            Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+            None => String::new(),
+        }
+    };
+    picks
+        .iter()
+        .map(|&c| {
+            let labels: Vec<&str> = graph.children[c]
+                .iter()
+                .zip(&kept[c])
+                .filter(|&(_, &keep)| keep)
+                .map(|((_, label), _)| label.as_deref().unwrap_or_default())
+                .collect();
+            let node = &graph.names[c];
+            match (multi(c), labels.len()) {
+                (true, 0) => format!("`{node}` picks no arm"),
+                (true, 1) => format!("`{node}` picks only {}", named(&labels)),
+                _ => format!("`{node}` picks {}", named(&labels)),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", then ")
 }
 
 /// Nodes in topological order (Kahn). Nodes on a cycle are left out; the

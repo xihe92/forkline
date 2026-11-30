@@ -7,8 +7,9 @@
 //!   two incoming links that can both carry a path exactly when, under some
 //!   choice, two paths really arrive at it;
 //! - **the data check:** a plan whose nodes it accepts never runs an `in`
-//!   read on a missing key, under any choice; and, but for a few plans
-//!   (see the bound below), it rejects no read that is never missing.
+//!   read on a missing key, under any choice; and it rejects no read that is
+//!   never missing (under `on_conflict = "drop"`, but for a few plans: see
+//!   the bound below).
 //!
 //! Switches for tuning the generator: `RULES_CASES` (default 20,000),
 //! `RULES_WHY` prints why generated plans were rejected, `RULES_SHOW_STRICT`
@@ -595,12 +596,12 @@ proptest! {
         let concurrent: BTreeSet<usize> = outcomes.iter().flat_map(|o| o.concurrent.iter().copied()).collect();
         prop_assert_eq!(&flagged, &concurrent, "meeting rule vs brute force\n{}\n{:?}", text, errors);
 
-        // The data check runs only once the shape is valid.
-        let shape_ok = errors
-            .iter()
-            .all(|m| m.contains("is not written upstream on every path") || m.contains("before the paths are merged"));
+        // The data check runs only once the shape is valid. Its messages,
+        // and only its, say which key a node reads.
+        let data_error = |m: &String| m.contains(": reads `");
+        let shape_ok = errors.iter().all(data_error);
         if std::env::var_os("RULES_WHY").is_some() {
-            for m in errors.iter().filter(|m| !m.contains("is not written upstream")) {
+            for m in errors.iter().filter(|m| !data_error(m)) {
                 let m = m.split(": ").nth(1).unwrap_or(m);
                 let m: String = m.chars().filter(|c| !c.is_ascii_digit()).collect();
                 println!("WHY {}", m.split(',').next().unwrap_or(&m));
@@ -624,22 +625,23 @@ proptest! {
             // Not over-strict: every rejected read can really miss, or never runs at all.
             let runs: BTreeSet<(usize, usize)> = outcomes.iter().flat_map(|o| o.present.iter().chain(&o.missing).copied()).collect();
             let needless: Vec<_> = rejected.iter().filter(|r| runs.contains(r) && !may_miss.contains(r)).collect();
-            // Not over-strict, nearly: in a few plans, telling that a read
-            // always has its key needs knowing which arm a branch took, past
-            // the point where its arms meet (say, a branch whose arms feed two
-            // joins, one feeding the other). The check doesn't track that, so
-            // it rejects them, which is safe. About 1 plan in 20,000 that
-            // reaches the data check; the bound fails a change that makes the
-            // check noticeably stricter.
+            // Not over-strict: with `on_conflict = "error"`, never. With
+            // "drop", nearly: in a few plans, two paths change a key through
+            // different nodes that always hold the same value at the join,
+            // and the check, which can't see values, counts a conflict. That
+            // is safe. About 1 plan in 700,000 that reaches the data check;
+            // the bound fails a change that makes the check noticeably
+            // stricter.
             if !needless.is_empty() {
-                let strict = STRICT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                let drop = text.contains("on_conflict = \"drop\"");
+                let strict = if drop { STRICT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1 } else { 0 };
                 let checked = CHECKED.load(std::sync::atomic::Ordering::Relaxed);
                 if std::env::var_os("RULES_SHOW_STRICT").is_some() {
-                    println!("too strict on {strict} of {checked} plans so far: {needless:?}\n{text}");
+                    println!("too strict (drop: {drop}) on {strict} of {checked} plans so far: {needless:?}\n{text}");
                 }
-                prop_assert!(std::env::var_os("RULES_COUNT_STRICT").is_some() || strict <= 3 + checked / 5_000,
-                    "too strict on {} of {} plans; the latest rejects a read that never misses: {:?}\n{}\n{:?}",
-                    strict, checked, needless, text, errors);
+                prop_assert!(std::env::var_os("RULES_COUNT_STRICT").is_some() || (drop && strict <= 3 + checked / 200_000),
+                    "too strict on a plan; it rejects a read that never misses: {:?}\n{}\n{:?}",
+                    needless, text, errors);
             }
         }
     }

@@ -326,6 +326,18 @@ see "Before 1.0.0" for what remains.
 - An ordinary node fed by two arms of a branch nested inside another
   branch's arm was rejected as a place two paths meet, though only one path
   can arrive.
+- The data check rejected some plans whose reads always find their key,
+  where telling needs knowing which arm a branch took past where its arms
+  meet (say, a branch whose arms feed two joins, one feeding the other). When
+  its rules reject an `in` read, it now tries each combination of the branch
+  and multibranch choices before the read, and rejects it only if one leaves
+  the key missing. The message names that combination: "reads `price`, but
+  when `route` picks `express`, nothing on the way writes it". A new plan
+  setting, `choice_cases` (default 1024; 0 turns it off), caps the
+  combinations tried for one read; past it the read is rejected as before.
+  A read that needs all 1,024 takes about 18 ms to check. Some plans that were
+  rejected now load; none that loaded is rejected. **Breaking** for code that
+  builds `PlanConfig` with a struct literal: it has a new field.
 - The raw request body is released as soon as the decode node returns.
   Before, it stayed alive until the first fork, or to the end of a plan with
   no fork, so a 1 MB request held 1 MB more than its parsed form (patch).

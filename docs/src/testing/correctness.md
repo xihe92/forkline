@@ -57,12 +57,11 @@ plan checks that decide what is allowed:
   key under any choice (soundness), and a read they reject really can miss
   its key (precision).
 
-Soundness is checked on every plan. Precision is checked with a small
-allowance. In about 1 plan in 20,000, the data check rejects a read that is
-always fine. Telling that it is fine needs knowing which arm a branch took,
-past the point where its arms meet: for example, a branch whose arms feed two
-joins, one of which feeds the other. Rejecting such a plan is safe, and
-declaring the key `opt` accepts it. The test fails if the check gets
+Both are checked on every plan. With `on_conflict = "error"`, the test fails
+on any read the data check rejects needlessly. With `"drop"`, it allows a few:
+in about 1 plan in 700,000, the check counts two writes reaching a join as a
+conflict when the same value always arrives. Rejecting such a plan is safe,
+and declaring the key `opt` accepts it. The test fails if the check gets
 noticeably stricter than that.
 
 `crates/forkline-plan/tests/compile.rs` also has a named test for each rule
@@ -85,6 +84,7 @@ extended until it fails.
 | `graphs.rs` | 16 | 14 | 2 that change speed only: always saving a base at a fork, always copying a value before a change |
 | `rules.rs` with `compile.rs` | 20 | 20 | |
 | `promises.rs` and the others, undoing each fix for module code | 7 | 7 | |
+| `compile.rs` with `rules.rs`, the data check trying each choice | 9 | 8 | 1 that can't change a verdict: treating a multibranch's picked arms as a branch, when every subset of them is tried anyway |
 
 Some broken copies need rare shapes to show. The generators are tuned to
 produce them: plans are repaired toward valid shapes, and half of them link
@@ -111,6 +111,12 @@ runs the default counts. The nightly run uses 100 times as many plans for
   another arm.
 - **Where paths meet:** an ordinary node fed by two arms of a branch nested
   inside another branch's arm was rejected, though only one path can arrive.
+- **The data check rejected reads that always find their key**, about 1
+  plan in 13,000, where telling needs knowing which arm a branch took past
+  where its arms meet. It now tries each combination of choices before such
+  a read. Breaking that new code showed it must merge at a join's owner in
+  the whole plan, not in what a combination leaves: only 2,000,000 plans
+  found that, so a named test now pins it.
 - **The book** said a join after a multibranch that chose nothing continues
   at once. It doesn't run at all; its path ends there.
 - **Module code the models didn't produce.** The model tests above only

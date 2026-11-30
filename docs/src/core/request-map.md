@@ -58,8 +58,10 @@ The request then fails like any other: see
 
 To choose a word:
 
-- **Reading** a key: `in` if your module needs it, `opt` if it copes without
-  it.
+- **Reading** a key: `in` if your module needs it, `opt` if it has something
+  to do when the key is missing. Prefer `in`: the plan check then proves the
+  key is there before the plan loads. A key your module can't work without,
+  declared `opt`, turns that load error into a failed request.
 - **Writing** a key: `out` if your module sets it every time. If it sets it
   only sometimes, or sometimes removes it, use `outunset`: nodes after it
   then read the key as `opt`.
