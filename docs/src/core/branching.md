@@ -209,11 +209,13 @@ A path that can't reach the encode node, such as a node with no children that
 records an audit entry, is detached. It runs with the rest of the request, but
 the reply doesn't wait for it: when the encode node runs, the reply goes out and
 detached paths continue on a separate task until they finish or the request's
-deadline passes. Their failures are logged, not returned. A failure ends its
-path, and every join that path could have reached won't run, nor anything
-after it, since it would merge without what the failed path was bringing;
-other detached paths go on. At shutdown, the server gives them what is left
-of the drain timeout.
+deadline passes. Their failures are logged, not returned to the caller. At
+shutdown, the server gives them what is left of the drain timeout.
+
+When a node on a detached path fails, its path ends there. A join the failed
+path could have reached doesn't run, and neither do the nodes after that
+join: they would otherwise run without the keys the failed path was going to
+bring. Detached paths that can't reach that join carry on.
 
 ## See also
 

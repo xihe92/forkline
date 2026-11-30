@@ -31,8 +31,8 @@ through each step, using the `quote` plan from [Plans](plans.md).
    goes out immediately.
 7. **Detached paths.** Paths that can't reach the encode node keep running
    after the reply, until they finish or the deadline passes. Their failures
-   are logged, not sent to the caller, and stop the joins the failed path
-   could have reached.
+   are logged, not sent to the caller (see
+   [Detached paths](branching.md#detached-paths)).
 
 If any step fails, the engine cancels the request's other paths and runs the
 plan's terminal node, which builds the error reply instead. See

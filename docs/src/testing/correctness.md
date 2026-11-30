@@ -1,10 +1,10 @@
 # How Forkline is tested for correctness
 
 Line coverage says which code ran in a test, not whether the test would have
-noticed it doing the wrong thing. Forkline's core promises are about plans of
-any shape: that paths keep their own maps, that joins merge them by the
+noticed it doing the wrong thing. Forkline's main guarantees are about plans
+of any shape: that paths keep their own maps, that joins merge them by the
 documented rules, and that the plan checks reject exactly the plans that can
-go wrong. Those promises are tested by comparing the real code with small,
+go wrong. These guarantees are tested by comparing the real code with small,
 independent models over hundreds of thousands of generated plans. Then the
 tests themselves are tested by breaking the code on purpose.
 
@@ -38,11 +38,11 @@ reply. `graphs.rs` also compares the map every step saw, detached paths
 included. Extra leaf steps that only record what they see are added under
 most nodes, so a wrong map anywhere shows, not only in the reply.
 
-`promises.rs`, beside them, checks the promise the plan checks make, that a
-node declaring a key `in` finds it, against module code that does what the
-API allows: a join that returns `Done`, that reads in `on_path`, that declares
-`out` and doesn't write; a step that fails on a detached path, or returns
-without a key it declared `out`.
+`promises.rs` covers module code the models never generate. For each case it
+checks that a node that declares a key `in` finds it at run time: a partial
+join that continues before every path arrives, a join that reads keys in
+`on_path`, a node that fails on a detached path before a join, and a module
+or join that declares a key `out` but returns without it.
 
 ## The plan checks against brute force
 

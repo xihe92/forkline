@@ -41,9 +41,20 @@ sure no node reads a key that might be missing.
 | `outunset` | set or remove it | may be missing | may be missing |
 | `inoutunset` | read, set, change or remove it | may be missing | may be missing |
 
-"Must be there" is checked when the plan loads: some node before this one
-leaves the key there on every path, or the plan is rejected. "Is there" is a
-promise the module makes: if it returns without the key, the engine fails it.
+"Must be there" is checked when the plan loads. If a path can reach the node
+without the key, the plan is rejected.
+
+"Is there" depends on the module's code, so it is checked when the module
+runs. If a module declares a key `out` or `inout` and returns without the
+key in the map, the node fails with a `Module` error, as if the module had
+returned one:
+
+```text
+declares `out price` but returned without it (declare it `outunset` if it may not write it)
+```
+
+The request then fails like any other: see
+[Errors and deadlines](errors.md).
 
 To choose a word:
 
