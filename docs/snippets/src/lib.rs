@@ -8,8 +8,8 @@
 
 use bytes::Bytes;
 use forkline::{
-    Branch, Build, BuildContext, BuildError, Ctx, Decode, Empty, Encode, ErrorKind, Join, JoinStep, Module,
-    MultiBranch, NoConfig, NodeError, PlanError, Pool, Registry, RegistryError, Reply, Terminal,
+    Branch, Build, BuildContext, BuildError, Ctx, Decode, Empty, Encode, ErrorKind, Join, Module, MultiBranch,
+    NoConfig, NodeError, PlanError, Pool, Registry, RegistryError, Reply, Terminal,
 };
 use http::HeaderValue;
 use http::header::CONTENT_TYPE;
@@ -233,8 +233,8 @@ impl Build for Rejoin {
 
 impl Join for Rejoin {
     type Io<'a> = Empty<'a>;
-    fn on_path(&self, _cx: &Ctx, _path: &Empty<'_>, _merged: Empty<'_>) -> Result<JoinStep, NodeError> {
-        Ok(JoinStep::Wait)
+    fn on_path(&self, _cx: &Ctx, _path: &Empty<'_>, _merged: Empty<'_>) -> Result<(), NodeError> {
+        Ok(())
     }
 }
 // ANCHOR_END: pass_join
@@ -336,7 +336,7 @@ impl Build for Receipts {
 
 impl Join for Receipts {
     type Io<'a> = ReceiptsIo<'a>;
-    fn on_path(&self, _cx: &Ctx, path: &ReceiptsIo<'_>, mut merged: ReceiptsIo<'_>) -> Result<JoinStep, NodeError> {
+    fn on_path(&self, _cx: &Ctx, path: &ReceiptsIo<'_>, mut merged: ReceiptsIo<'_>) -> Result<(), NodeError> {
         if let Some(all) = merged.receipts_or_default() {
             all.extend(path.receipt().cloned());
             all.sort(); // paths arrive in any order
@@ -344,7 +344,7 @@ impl Join for Receipts {
         // Every path wrote `receipt`; removing it here makes the join's
         // change win, so the paths' receipts don't conflict.
         merged.unset_receipt();
-        Ok(JoinStep::Wait)
+        Ok(())
     }
 }
 // ANCHOR_END: join

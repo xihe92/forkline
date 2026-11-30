@@ -302,11 +302,13 @@ see "Before 1.0.0" for what remains.
     `merged`, made each arrival's write a separate change: every request
     failed with `merge_conflict`, or under `"drop"` lost the key. It no
     longer compiles.
-  - **Breaking:** a join that may return `JoinStep::Done` sets
-    `const DONE_EARLY: bool = true`; the engine fails one that returns `Done`
-    without it. The plan checks counted on every path arriving, so a key
-    written on a path the join continued without was missing downstream; they
-    now count only keys every path brings after such a join.
+  - **Breaking:** a join that may continue before every path arrives is a
+    `PartialJoin` (registered with `partial_join`), whose `on_path` returns
+    `JoinStep`. `Join::on_path` returns `Result<(), NodeError>`: a `Join`
+    waits for every path and can't return `Done`. The plan checks counted on
+    every path arriving, so a key written on a path a join continued without
+    was missing downstream; after a `PartialJoin` they now count only keys
+    every path brings.
   - `Done` cancelled every running path that could reach the join, including
     paths that also led elsewhere, so another join lost what they brought.
     It now cancels only the paths that lead to this join alone.

@@ -54,9 +54,9 @@ isn't held up by them.
 
 A join's module is called once for each arriving path, one at a time, so it
 needs no locks. The join continues once no running path can still reach it,
-or as soon as its module returns `JoinStep::Done` (allowed when its type sets
-`DONE_EARLY`), which cancels the paths that lead only to it. Then the engine
-merges the paths' changes:
+or, for a `PartialJoin`, as soon as its module returns `JoinStep::Done`, which
+cancels the paths that lead only to it. Then the engine merges the paths'
+changes:
 
 1. keys the join module wrote keep the join's value;
 2. keys no path changed carry through from before the fork;

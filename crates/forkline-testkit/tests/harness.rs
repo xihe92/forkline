@@ -6,7 +6,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use forkline_core::{
     Branch, Build, BuildContext, BuildError, Ctx, Decode, Empty, Encode, ErrorKind, Join, JoinStep, Module, NoConfig,
-    NodeError, PlanError, Reply, ServiceRegistry, Status, Terminal,
+    NodeError, PartialJoin, PlanError, Reply, ServiceRegistry, Status, Terminal,
 };
 use forkline_macros::interface;
 use forkline_plan::OnConflict;
@@ -119,34 +119,55 @@ interface! {
     pub struct SumIo { inout a: i64, inout joined: i64 }
 }
 
-struct SumJoin {
-    stop_after: Option<i64>,
+/// Adds up `a` over the paths and counts them in `joined`.
+fn add(path: &SumIo<'_>, merged: &mut SumIo<'_>) -> i64 {
+    let seen = merged.joined().copied().unwrap_or(0);
+    let a = path.a().copied().unwrap_or(0);
+    if seen == 0 {
+        merged.set_a(a);
+    } else if let Some(total) = merged.a_mut() {
+        *total += a;
+    }
+    merged.set_joined(seen + 1);
+    seen + 1
 }
+
+struct SumJoin;
 impl Build for SumJoin {
     type Config = NoConfig;
     fn build(_: NoConfig) -> Result<Self, BuildError> {
-        Ok(Self { stop_after: None })
+        Ok(Self)
     }
 }
 impl Join for SumJoin {
     type Io<'a> = SumIo<'a>;
-    const DONE_EARLY: bool = true;
+    fn on_path(&self, _: &Ctx, path: &SumIo<'_>, mut merged: SumIo<'_>) -> Result<(), NodeError> {
+        add(path, &mut merged);
+        Ok(())
+    }
+}
+
+/// The same, continuing after `stop_after` paths.
+struct SumFirst {
+    stop_after: i64,
+}
+impl Build for SumFirst {
+    type Config = NoConfig;
+    fn build(_: NoConfig) -> Result<Self, BuildError> {
+        Ok(Self { stop_after: 1 })
+    }
+}
+impl PartialJoin for SumFirst {
+    type Io<'a> = SumIo<'a>;
     fn on_path(&self, _: &Ctx, path: &SumIo<'_>, mut merged: SumIo<'_>) -> Result<JoinStep, NodeError> {
-        let seen = merged.joined().copied().unwrap_or(0);
-        let a = path.a().copied().unwrap_or(0);
-        if seen == 0 {
-            merged.set_a(a);
-        } else if let Some(total) = merged.a_mut() {
-            *total += a;
-        }
-        merged.set_joined(seen + 1);
-        Ok(if self.stop_after == Some(seen + 1) { JoinStep::Done } else { JoinStep::Wait })
+        let seen = add(path, &mut merged);
+        Ok(if seen == self.stop_after { JoinStep::Done } else { JoinStep::Wait })
     }
 }
 
 #[test]
 fn a_join_with_a_conflict_dropped() {
-    let out = Harness::new(SumJoin { stop_after: None })
+    let out = Harness::new(SumJoin)
         .fork_base(inputs! { a: 1i64, e: 1i64, f: 1i64 })
         .path(inputs! { a: 2i64, e: 2i64, f: 2i64 })
         .path(inputs! { a: 3i64, e: 3i64, g: 1i64 })
@@ -161,12 +182,12 @@ fn a_join_with_a_conflict_dropped() {
 }
 
 #[test]
-fn a_join_that_is_done_early_ignores_later_paths() {
-    let out = Harness::new(SumJoin { stop_after: Some(1) })
+fn a_partial_join_that_is_done_ignores_later_paths() {
+    let out = Harness::new(SumFirst { stop_after: 1 })
         .fork_base(inputs! { a: 1i64 })
         .path(inputs! { a: 2i64, f: 7i64 })
         .path(inputs! { a: 3i64, g: 9i64 })
-        .run_join()
+        .run_partial_join()
         .unwrap();
     assert_eq!(out.paths_seen, 1);
     assert_eq!(out.outputs.get::<i64>("a"), Some(&2));

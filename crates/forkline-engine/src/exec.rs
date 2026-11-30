@@ -449,11 +449,6 @@ impl Run {
                 self.failure(join, error, map)
             }
             Ok(step) => {
-                if step == forkline_core::JoinStep::Done && !module.dyn_done_early() {
-                    let message = "returned JoinStep::Done, but its type doesn't set `Join::DONE_EARLY = true`; \
-                                   the plan checks counted on every path arriving";
-                    return self.fail_at(join, ErrorKind::Module, message.to_owned(), map);
-                }
                 if let Some(state) = self.joins.get_mut(&join) {
                     state.arrivals.push(map);
                 }

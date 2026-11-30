@@ -33,8 +33,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use forkline_core::{
-    Branch, Build, BuildError, Ctx, Decode, Empty, Encode, Join, JoinStep, Module, MultiBranch, NodeError, PlanError,
-    Registry, Reply, Status, Terminal,
+    Branch, Build, BuildError, Ctx, Decode, Empty, Encode, Join, Module, MultiBranch, NodeError, PlanError, Registry,
+    Reply, Status, Terminal,
 };
 use forkline_engine::{Engine, Request};
 use forkline_macros::interface;
@@ -157,14 +157,14 @@ impl Build for MergeJoin {
 }
 impl Join for MergeJoin {
     type Io<'a> = Keys<'a>;
-    fn on_path(&self, _: &Ctx, _: &Keys<'_>, mut merged: Keys<'_>) -> Result<JoinStep, NodeError> {
+    fn on_path(&self, _: &Ctx, _: &Keys<'_>, mut merged: Keys<'_>) -> Result<(), NodeError> {
         match self.0.writes {
             Some(0) => merged.set_k0(vec![self.0.id]),
             Some(1) => merged.set_k1(vec![self.0.id]),
             Some(_) => merged.set_k2(vec![self.0.id]),
             None => {}
         }
-        Ok(JoinStep::Wait)
+        Ok(())
     }
 }
 

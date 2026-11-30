@@ -4,7 +4,7 @@
 use bytes::Bytes;
 use forkline_core::{
     Branch, Build, BuildError, Ctx, Decode, Empty, Encode, Join, JoinStep, Module, MultiBranch, NoConfig, NodeError,
-    PlanError, Registry, Reply, Terminal,
+    PartialJoin, PlanError, Registry, Reply, Terminal,
 };
 use forkline_macros::interface;
 use forkline_plan::{PlansFile, compile, compile_all};
@@ -133,8 +133,8 @@ impl Build for J {
 }
 impl Join for J {
     type Io<'a> = forkline_core::Empty<'a>;
-    fn on_path(&self, _: &Ctx, _: &Self::Io<'_>, _: Self::Io<'_>) -> Result<JoinStep, NodeError> {
-        Ok(JoinStep::Wait)
+    fn on_path(&self, _: &Ctx, _: &Self::Io<'_>, _: Self::Io<'_>) -> Result<(), NodeError> {
+        Ok(())
     }
 }
 
@@ -509,9 +509,9 @@ impl Build for JoinReads {
 }
 impl Join for JoinReads {
     type Io<'a> = JoinReadsIo<'a>;
-    fn on_path(&self, _: &Ctx, path: &JoinReadsIo<'_>, _: JoinReadsIo<'_>) -> Result<JoinStep, NodeError> {
+    fn on_path(&self, _: &Ctx, path: &JoinReadsIo<'_>, _: JoinReadsIo<'_>) -> Result<(), NodeError> {
         let _ = path.result_text();
-        Ok(JoinStep::Wait)
+        Ok(())
     }
 }
 
@@ -523,9 +523,8 @@ impl Build for First {
         Ok(First)
     }
 }
-impl Join for First {
+impl PartialJoin for First {
     type Io<'a> = Empty<'a>;
-    const DONE_EARLY: bool = true;
     fn on_path(&self, _: &Ctx, _: &Empty<'_>, _: Empty<'_>) -> Result<JoinStep, NodeError> {
         Ok(JoinStep::Done)
     }
@@ -544,7 +543,7 @@ fn flow_registry() -> Registry {
         .multi_branch::<Both>("Both")
         .join::<J>("J")
         .join::<JoinReads>("JoinReads")
-        .join::<First>("First")
+        .partial_join::<First>("First")
         .encode::<Enc>("Enc")
         .terminal::<Err0>("Err")
         .build()
@@ -849,7 +848,7 @@ fn a_joins_own_reads_are_checked_before_the_merge() {
 }
 
 #[test]
-fn after_a_join_that_may_be_done_early_a_key_must_be_on_every_path() {
+fn after_a_partial_join_a_key_must_be_on_every_path() {
     // `first` may continue on `n`'s path alone.
     let links = r#""decode -> w", "decode -> n", "w -> j", "n -> j", "j -> encode""#;
     let e = flow_errors(links, "w = { module = \"Work\" }\nn = { module = \"Noop\" }\nj = { module = \"First\" }");

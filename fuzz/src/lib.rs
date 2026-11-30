@@ -4,7 +4,7 @@
 
 use bytes::Bytes;
 use forkline_core::{
-    Branch, Build, BuildError, Ctx, Decode, Empty, Encode, Join, JoinStep, Module, MultiBranch, NoConfig, NodeError,
+    Branch, Build, BuildError, Ctx, Decode, Empty, Encode, Join, Module, MultiBranch, NoConfig, NodeError,
     PlanError, Registry, Reply, Terminal,
 };
 use forkline_macros::interface;
@@ -102,8 +102,8 @@ impl MultiBranch for Mb {
 simple!(J);
 impl Join for J {
     type Io<'a> = Empty<'a>;
-    fn on_path(&self, _: &Ctx, _: &Empty<'_>, _: Empty<'_>) -> Result<JoinStep, NodeError> {
-        Ok(JoinStep::Wait)
+    fn on_path(&self, _: &Ctx, _: &Empty<'_>, _: Empty<'_>) -> Result<(), NodeError> {
+        Ok(())
     }
 }
 

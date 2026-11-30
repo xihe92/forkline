@@ -116,8 +116,8 @@ Data rules:
   that brings it is sure to arrive, and under `on_conflict = "drop"` no two
   paths may change it through different nodes; after a branch, it must be
   there whichever arm runs; after a multibranch, whichever set of arms runs
-  (with no arm, the join doesn't run). After a join that may be done early
-  (`DONE_EARLY`), a key must be on every incoming link. At a node that isn't
+  (with no arm, the join doesn't run). After a `PartialJoin`, a key must be on
+  every incoming link. At a node that isn't
   a join, only one path arrives, so the key must be there on every link. A
   join's own `in` keys are read before the merge, so they must be on every
   incoming link and where the paths parted. The terminal is exempt: it can

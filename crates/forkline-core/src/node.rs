@@ -164,17 +164,19 @@ pub trait MultiBranch: Build {
     fn choose(&self, cx: &Ctx, io: Self::Io<'_>) -> Result<Vec<&'static str>, NodeError>;
 }
 
-/// What a join wants after seeing one more path.
+/// What a [`PartialJoin`] wants after seeing one more path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JoinStep {
     /// Keep waiting for the remaining paths.
     Wait,
-    /// Continue now; paths still running are cancelled. Only a join whose
-    /// type sets [`Join::DONE_EARLY`] may return it.
+    /// Continue now with the paths seen so far. Paths still running that
+    /// lead only to this join are cancelled; others go on, and are
+    /// discarded if they reach it later.
     Done,
 }
 
-/// Merges the paths of a fork back together.
+/// Merges the paths of a fork back together, once every path that can
+/// arrive has arrived.
 ///
 /// `on_path` is called once per arriving path, serially, so it needs no
 /// locks. It runs before the paths are merged: `path` is the arriving path's
@@ -184,17 +186,28 @@ pub enum JoinStep {
 ///
 /// A join can't write into the path's view: `path` is a shared reference, and
 /// every method that changes a key takes `&mut self`, so such a write doesn't
-/// compile (shown in the `forkline` crate's documentation).
+/// compile (shown in the `forkline` crate's documentation). A join that may
+/// continue before every path arrives is a [`PartialJoin`].
 pub trait Join: Build {
     /// The keys this node reads and writes.
     type Io<'a>: Interface<'a>;
 
-    /// Whether `on_path` may return [`JoinStep::Done`], continuing before
-    /// every path arrives. The plan checks then rely only on keys every path
-    /// brings, and the engine fails a join that returns `Done` without it.
-    const DONE_EARLY: bool = false;
-
     /// Fold one finished path into the merged map.
+    fn on_path(&self, cx: &Ctx, path: &Self::Io<'_>, merged: Self::Io<'_>) -> Result<(), NodeError>;
+}
+
+/// A [`Join`] that may continue before every path arrives, on the paths it
+/// has seen so far: "first answer wins", or "two of three".
+///
+/// The plan checks know which joins are partial: after one, a key counts as
+/// there only if every incoming path brings it, since the join may continue
+/// without some of them.
+pub trait PartialJoin: Build {
+    /// The keys this node reads and writes.
+    type Io<'a>: Interface<'a>;
+
+    /// Fold one finished path into the merged map, then wait for more paths
+    /// or continue now.
     fn on_path(&self, cx: &Ctx, path: &Self::Io<'_>, merged: Self::Io<'_>) -> Result<JoinStep, NodeError>;
 }
 
@@ -221,7 +234,8 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Object-safe forms of the node traits, used by the engine.
 ///
-/// Blanket-implemented for every type implementing the matching trait.
+/// Blanket-implemented for every type implementing the matching trait; a join
+/// goes through [`erased::Whole`] or [`erased::Partial`].
 pub mod erased {
     use super::*;
 
@@ -284,9 +298,9 @@ pub mod erased {
         }
     }
 
-    /// Object-safe [`Join`].
+    /// Object-safe [`Join`] and [`PartialJoin`].
     pub trait DynJoin: Send + Sync {
-        /// See [`Join::on_path`].
+        /// See [`Join::on_path`] and [`PartialJoin::on_path`].
         fn dyn_on_path(
             &self,
             cx: &Ctx,
@@ -295,11 +309,20 @@ pub mod erased {
             slots: &[Slot],
         ) -> Result<JoinStep, NodeError>;
 
-        /// See [`Join::DONE_EARLY`].
-        fn dyn_done_early(&self) -> bool;
+        /// True for a [`PartialJoin`].
+        fn dyn_partial(&self) -> bool;
     }
 
-    impl<T: Join> DynJoin for T {
+    /// A [`Join`] as a [`DynJoin`]: it always waits.
+    pub struct Whole<T>(pub T);
+
+    impl<T> std::fmt::Debug for Whole<T> {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("Whole")
+        }
+    }
+
+    impl<T: Join> DynJoin for Whole<T> {
         fn dyn_on_path(
             &self,
             cx: &Ctx,
@@ -307,11 +330,36 @@ pub mod erased {
             merged: &mut RequestMap,
             slots: &[Slot],
         ) -> Result<JoinStep, NodeError> {
-            Join::on_path(self, cx, &T::Io::bind(path, slots), T::Io::bind(merged, slots))
+            Join::on_path(&self.0, cx, &T::Io::bind(path, slots), T::Io::bind(merged, slots)).map(|()| JoinStep::Wait)
         }
 
-        fn dyn_done_early(&self) -> bool {
-            T::DONE_EARLY
+        fn dyn_partial(&self) -> bool {
+            false
+        }
+    }
+
+    /// A [`PartialJoin`] as a [`DynJoin`].
+    pub struct Partial<T>(pub T);
+
+    impl<T> std::fmt::Debug for Partial<T> {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("Partial")
+        }
+    }
+
+    impl<T: PartialJoin> DynJoin for Partial<T> {
+        fn dyn_on_path(
+            &self,
+            cx: &Ctx,
+            path: &mut RequestMap,
+            merged: &mut RequestMap,
+            slots: &[Slot],
+        ) -> Result<JoinStep, NodeError> {
+            PartialJoin::on_path(&self.0, cx, &T::Io::bind(path, slots), T::Io::bind(merged, slots))
+        }
+
+        fn dyn_partial(&self) -> bool {
+            true
         }
     }
 

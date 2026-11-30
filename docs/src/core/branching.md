@@ -164,13 +164,19 @@ where the paths parted, which in practice means written before the fork; the
 plan checks report it otherwise. A join that combines what the paths bring
 reads each from `path`, as `opt`, and writes the result into `merged`.
 
-`on_path` returns `JoinStep::Wait` to wait for more paths, or
-`JoinStep::Done` to continue at once (useful for "first answer wins"). Only a
-join whose type sets `const DONE_EARLY: bool = true` may return `Done`; the
-engine fails one that doesn't. The plan checks then count only keys every
-path brings, since the join may continue without some of them. `Done`
-cancels the paths that lead only to this join; a path that also goes
-somewhere else goes on, and if it reaches the join later it is discarded.
+A `Join` waits for every path that can arrive. A join that may continue
+sooner, on the first answer or the first few, implements `PartialJoin`
+instead, registered with `partial_join`: its `on_path` returns
+`JoinStep::Wait` to wait for more paths, or `JoinStep::Done` to continue at
+once. It needs at least one path: `on_path` only runs when one arrives, so
+the earliest a partial join continues is on the first.
+
+The plan checks know which joins are partial, from the trait: after one, a
+key counts as there only if every incoming path brings it, since the join may
+continue without some of them. A plain `Join` has no `JoinStep` to return,
+so it can't stop early by mistake. `Done` cancels the paths that lead only to
+this join; a path that also goes somewhere else goes on, and if it reaches
+the join later it is discarded.
 
 ```rust
 {{#include ../../snippets/src/lib.rs:join}}

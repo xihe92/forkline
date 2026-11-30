@@ -510,7 +510,7 @@ fn check_data_flow(
     let entry = |i: usize| configs.get(i).and_then(|c| registry.get(&c.module));
     let contract = |i: usize| entry(i).map(|e| e.contract()).unwrap_or(&[]);
     let kind = |i: usize| entry(i).map(|e| e.kind());
-    let done_early = |i: usize| entry(i).is_some_and(|e| e.done_early());
+    let partial = |i: usize| entry(i).is_some_and(|e| e.partial());
 
     let order = topo_order(graph);
     let flow = Flow::new(graph, &order);
@@ -537,7 +537,7 @@ fn check_data_flow(
         removals: &removals,
         drop: plan.on_conflict == OnConflict::Drop,
         kind: &kind,
-        done_early: &done_early,
+        partial: &partial,
     };
 
     let mut available_out = vec![FixedBitSet::with_capacity(keys.len()); n];
@@ -710,8 +710,8 @@ struct Meeting<'a> {
     /// `on_conflict = "drop"`: paths that both change a key may lose it.
     drop: bool,
     kind: &'a dyn Fn(usize) -> Option<NodeKind>,
-    /// Joins that may continue before every path arrives.
-    done_early: &'a dyn Fn(usize) -> bool,
+    /// Partial joins: they may continue before every path arrives.
+    partial: &'a dyn Fn(usize) -> bool,
 }
 
 impl<'g> Flow<'g> {
@@ -1026,10 +1026,10 @@ impl<'g> Flow<'g> {
                 per_arm.push(merge(&members, Some(*arm)));
             }
         }
-        // A join that may be done early may continue on any set of the paths
-        // that arrive: alone, each must bring the key; together, as at any
-        // join, they mustn't conflict over it.
-        if (m.done_early)(i) {
+        // A partial join may continue on any set of the paths that arrive:
+        // alone, each must bring the key; together, as at any join, they
+        // mustn't conflict over it.
+        if (m.partial)(i) {
             let mut each: Vec<FixedBitSet> = ends.iter().map(|&e| e.clone()).collect();
             each.push(merge(&all, None));
             return intersect(each);

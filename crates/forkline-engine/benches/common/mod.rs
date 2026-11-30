@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use forkline_core::{
-    Build, BuildError, Ctx, Decode, Empty, Encode, Join, JoinStep, Module, NoConfig, NodeError, PlanError, Registry,
-    Reply, Terminal,
+    Build, BuildError, Ctx, Decode, Empty, Encode, Join, Module, NoConfig, NodeError, PlanError, Registry, Reply,
+    Terminal,
 };
 use forkline_engine::Engine;
 use forkline_macros::interface;
@@ -84,8 +84,8 @@ impl Build for Pass {
 }
 impl Join for Pass {
     type Io<'a> = Empty<'a>;
-    fn on_path(&self, _: &Ctx, _: &Empty<'_>, _: Empty<'_>) -> Result<JoinStep, NodeError> {
-        Ok(JoinStep::Wait)
+    fn on_path(&self, _: &Ctx, _: &Empty<'_>, _: Empty<'_>) -> Result<(), NodeError> {
+        Ok(())
     }
 }
 

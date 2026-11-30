@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use bytes::Bytes;
 use forkline_core::{
     Branch, Build, BuildError, Ctx, Decode, Empty, Encode, Join, JoinStep, Module, MultiBranch, NoConfig, NodeError,
-    PlanError, Registry, Reply, Terminal,
+    PartialJoin, PlanError, Registry, Reply, Terminal,
 };
 use forkline_macros::interface;
 use forkline_plan::{OnConflict, PlansFile, compile_all};
@@ -113,8 +113,8 @@ impl Build for J {
 }
 impl Join for J {
     type Io<'a> = Empty<'a>;
-    fn on_path(&self, _: &Ctx, _: &Empty<'_>, _: Empty<'_>) -> Result<JoinStep, NodeError> {
-        Ok(JoinStep::Wait)
+    fn on_path(&self, _: &Ctx, _: &Empty<'_>, _: Empty<'_>) -> Result<(), NodeError> {
+        Ok(())
     }
 }
 struct JW1;
@@ -126,8 +126,8 @@ impl Build for JW1 {
 }
 impl Join for JW1 {
     type Io<'a> = JoinW1Io<'a>;
-    fn on_path(&self, _: &Ctx, _: &JoinW1Io<'_>, _: JoinW1Io<'_>) -> Result<JoinStep, NodeError> {
-        Ok(JoinStep::Wait)
+    fn on_path(&self, _: &Ctx, _: &JoinW1Io<'_>, _: JoinW1Io<'_>) -> Result<(), NodeError> {
+        Ok(())
     }
 }
 interface! {
@@ -144,8 +144,8 @@ impl Build for JR0 {
 }
 impl Join for JR0 {
     type Io<'a> = JoinR0Io<'a>;
-    fn on_path(&self, _: &Ctx, _: &JoinR0Io<'_>, _: JoinR0Io<'_>) -> Result<JoinStep, NodeError> {
-        Ok(JoinStep::Wait)
+    fn on_path(&self, _: &Ctx, _: &JoinR0Io<'_>, _: JoinR0Io<'_>) -> Result<(), NodeError> {
+        Ok(())
     }
 }
 /// May continue before every path arrives.
@@ -156,9 +156,8 @@ impl Build for JE {
         Ok(Self)
     }
 }
-impl Join for JE {
+impl PartialJoin for JE {
     type Io<'a> = Empty<'a>;
-    const DONE_EARLY: bool = true;
     fn on_path(&self, _: &Ctx, _: &Empty<'_>, _: Empty<'_>) -> Result<JoinStep, NodeError> {
         Ok(JoinStep::Done)
     }
@@ -208,7 +207,7 @@ fn registry() -> Registry {
         .join::<J>("J")
         .join::<JW1>("JW1")
         .join::<JR0>("JR0")
-        .join::<JE>("JE")
+        .partial_join::<JE>("JE")
         .encode::<E>("E")
         .terminal::<T>("T")
         .build()

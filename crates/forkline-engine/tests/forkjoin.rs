@@ -9,7 +9,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use forkline_core::{
     Branch, Build, BuildError, Ctx, Decode, Empty, Encode, ErrorKind, Join, JoinStep, Module, MultiBranch, NoConfig,
-    NodeError, PlanError, Registry, Reply, Status, Terminal,
+    NodeError, PartialJoin, PlanError, Registry, Reply, Status, Terminal,
 };
 use forkline_engine::{Engine, Request};
 use forkline_macros::interface;
@@ -188,7 +188,7 @@ impl Build for SumA {
 }
 impl Join for SumA {
     type Io<'a> = SumIo<'a>;
-    fn on_path(&self, _: &Ctx, path: &SumIo<'_>, mut merged: SumIo<'_>) -> Result<JoinStep, NodeError> {
+    fn on_path(&self, _: &Ctx, path: &SumIo<'_>, mut merged: SumIo<'_>) -> Result<(), NodeError> {
         let seen = merged.joined().copied().unwrap_or(0);
         let a = path.a().copied().unwrap_or(0);
         if seen == 0 {
@@ -197,7 +197,7 @@ impl Join for SumA {
             *total += a;
         }
         merged.set_joined(seen + 1);
-        Ok(JoinStep::Wait)
+        Ok(())
     }
 }
 
@@ -210,8 +210,8 @@ impl Build for Pass {
 }
 impl Join for Pass {
     type Io<'a> = Empty<'a>;
-    fn on_path(&self, _: &Ctx, _: &Empty<'_>, _: Empty<'_>) -> Result<JoinStep, NodeError> {
-        Ok(JoinStep::Wait)
+    fn on_path(&self, _: &Ctx, _: &Empty<'_>, _: Empty<'_>) -> Result<(), NodeError> {
+        Ok(())
     }
 }
 
@@ -223,9 +223,8 @@ impl Build for First {
         Ok(Self)
     }
 }
-impl Join for First {
+impl PartialJoin for First {
     type Io<'a> = Empty<'a>;
-    const DONE_EARLY: bool = true;
     fn on_path(&self, _: &Ctx, _: &Empty<'_>, _: Empty<'_>) -> Result<JoinStep, NodeError> {
         Ok(JoinStep::Done)
     }
@@ -298,12 +297,12 @@ impl Build for FaultyJoin {
 }
 impl Join for FaultyJoin {
     type Io<'a> = Empty<'a>;
-    fn on_path(&self, _: &Ctx, _: &Empty<'_>, _: Empty<'_>) -> Result<JoinStep, NodeError> {
+    fn on_path(&self, _: &Ctx, _: &Empty<'_>, _: Empty<'_>) -> Result<(), NodeError> {
         assert!(!self.0.panic, "join boom");
         if self.0.fail {
             return Err(NodeError::msg("join refused"));
         }
-        Ok(JoinStep::Wait)
+        Ok(())
     }
 }
 
@@ -409,7 +408,7 @@ fn registry() -> Arc<Registry> {
             .encode::<Boom>("BoomEncode")
             .join::<SumA>("SumA")
             .join::<Pass>("Pass")
-            .join::<First>("First")
+            .partial_join::<First>("First")
             .join::<FaultyJoin>("FaultyJoin")
             .branch::<Pick>("Pick")
             .branch::<Boom>("BoomBranch")

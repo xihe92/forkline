@@ -20,8 +20,10 @@ use serde::de::DeserializeOwned;
 
 use crate::contract::{Interface, KeySpec};
 use crate::error::BuildError;
-use crate::node::erased::{DynBranch, DynDecode, DynEncode, DynJoin, DynModule, DynMultiBranch, DynTerminal};
-use crate::node::{Branch, Build, BuildContext, Decode, Encode, Join, Module, MultiBranch, Terminal};
+use crate::node::erased::{
+    DynBranch, DynDecode, DynEncode, DynJoin, DynModule, DynMultiBranch, DynTerminal, Partial, Whole,
+};
+use crate::node::{Branch, Build, BuildContext, Decode, Encode, Join, Module, MultiBranch, PartialJoin, Terminal};
 
 /// Which node-kind trait a module implements.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -116,7 +118,7 @@ pub struct RegistryEntry {
     kind: NodeKind,
     contract: &'static [KeySpec],
     type_name: &'static str,
-    done_early: bool,
+    partial: bool,
     factory: Factory,
 }
 
@@ -136,10 +138,10 @@ impl RegistryEntry {
         self.contract
     }
 
-    /// For a join, whether it may continue before every path arrives
-    /// ([`Join::DONE_EARLY`]); `false` for every other kind.
-    pub fn done_early(&self) -> bool {
-        self.done_early
+    /// True for a [`PartialJoin`], which may continue before every path
+    /// arrives; `false` for every other module, a [`Join`] included.
+    pub fn partial(&self) -> bool {
+        self.partial
     }
 
     /// The Rust type behind the name.
@@ -244,7 +246,7 @@ impl RegistryBuilder {
             kind,
             contract,
             type_name: std::any::type_name::<T>(),
-            done_early: false,
+            partial: false,
             factory,
         };
         if self.entries.insert(name.clone(), entry).is_some() {
@@ -279,6 +281,19 @@ impl RegistryBuilder {
     );
     /// Register a [`Join`] module.
     pub fn join<T: Join>(self, name: impl Into<String>) -> Self {
+        self.insert::<T>(
+            name.into(),
+            NodeKind::Join,
+            <T::Io<'static> as Interface<'static>>::CONTRACT,
+            Box::new(|config, cx| {
+                let module = T::build_with(parse_config::<T::Config>(config)?, cx)?;
+                Ok(NodeImpl::Join(Arc::new(Whole(module))))
+            }),
+        )
+    }
+
+    /// Register a [`PartialJoin`] module.
+    pub fn partial_join<T: PartialJoin>(self, name: impl Into<String>) -> Self {
         let name = name.into();
         let mut this = self.insert::<T>(
             name.clone(),
@@ -286,11 +301,11 @@ impl RegistryBuilder {
             <T::Io<'static> as Interface<'static>>::CONTRACT,
             Box::new(|config, cx| {
                 let module = T::build_with(parse_config::<T::Config>(config)?, cx)?;
-                Ok(NodeImpl::Join(Arc::new(module)))
+                Ok(NodeImpl::Join(Arc::new(Partial(module))))
             }),
         );
         if let Some(entry) = this.entries.get_mut(&name) {
-            entry.done_early = T::DONE_EARLY;
+            entry.partial = true;
         }
         this
     }

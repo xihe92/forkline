@@ -116,7 +116,7 @@ runs the default counts. The nightly run uses 100 times as many plans for
 - **Module code the models didn't produce.** The model tests above only
   generated well-behaved modules, so they couldn't see what other modules
   could do: write into a join's `path` view (now a compile error), return
-  `Done` (now declared with `DONE_EARLY`, and checked), read keys in
+  `Done` (now only a `PartialJoin` can, and the checks know it), read keys in
   `on_path` before the merge (now checked against what `on_path` sees),
   declare `out` and not write (now a module error), or fail on a detached
   path before a join (the join now doesn't run). And `Done` cancelled paths

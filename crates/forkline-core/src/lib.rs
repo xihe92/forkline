@@ -27,7 +27,8 @@ pub use error::{BuildError, ErrorKind, NodeError, PlanError};
 pub use fixedbitset::FixedBitSet;
 pub use map::{RequestMap, Slot};
 pub use node::{
-    Branch, Build, BuildContext, Decode, Encode, Join, JoinStep, Module, MultiBranch, NoConfig, Resolved, Terminal,
+    Branch, Build, BuildContext, Decode, Encode, Join, JoinStep, Module, MultiBranch, NoConfig, PartialJoin, Resolved,
+    Terminal,
 };
 pub use pool::Pool;
 pub use registry::{NodeImpl, NodeKind, Registry, RegistryBuilder, RegistryEntry, RegistryError};

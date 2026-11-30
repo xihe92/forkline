@@ -41,7 +41,7 @@
 //! path's view is a shared reference, so writing into it doesn't compile:
 //!
 //! ```compile_fail
-//! use forkline::{Build, BuildError, Ctx, Join, JoinStep, NoConfig, NodeError};
+//! use forkline::{Build, BuildError, Ctx, Join, NoConfig, NodeError};
 //!
 //! forkline::interface! {
 //!     pub struct TotalIo { out total: i64 }
@@ -58,9 +58,33 @@
 //!
 //! impl Join for Sum {
 //!     type Io<'a> = TotalIo<'a>;
-//!     fn on_path(&self, _: &Ctx, path: &TotalIo<'_>, _: TotalIo<'_>) -> Result<JoinStep, NodeError> {
+//!     fn on_path(&self, _: &Ctx, path: &TotalIo<'_>, _: TotalIo<'_>) -> Result<(), NodeError> {
 //!         path.set_total(1); // error: `path` is a shared reference
-//!         Ok(JoinStep::Wait)
+//!         Ok(())
+//!     }
+//! }
+//! ```
+//!
+//! A [`Join`] waits for every path that can arrive; one that may continue on
+//! the first path, or the first few, is a [`PartialJoin`]. A `Join` has no
+//! [`JoinStep`] to return, so it can't stop early by mistake:
+//!
+//! ```compile_fail
+//! use forkline::{Build, BuildError, Ctx, Empty, Join, JoinStep, NoConfig, NodeError};
+//!
+//! struct First;
+//!
+//! impl Build for First {
+//!     type Config = NoConfig;
+//!     fn build(_: NoConfig) -> Result<Self, BuildError> {
+//!         Ok(First)
+//!     }
+//! }
+//!
+//! impl Join for First {
+//!     type Io<'a> = Empty<'a>;
+//!     fn on_path(&self, _: &Ctx, _: &Empty<'_>, _: Empty<'_>) -> Result<(), NodeError> {
+//!         Ok(JoinStep::Done) // error: a `Join` returns `()`; use `PartialJoin`
 //!     }
 //! }
 //! ```

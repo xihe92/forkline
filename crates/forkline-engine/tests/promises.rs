@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use forkline_core::{
-    Build, BuildError, Ctx, Decode, Empty, Encode, Join, JoinStep, Module, NoConfig, NodeError, PlanError, Registry,
-    Reply, Status, Terminal,
+    Build, BuildError, Ctx, Decode, Empty, Encode, Join, JoinStep, Module, NoConfig, NodeError, PartialJoin, PlanError,
+    Registry, Reply, Status, Terminal,
 };
 use forkline_engine::{Engine, Request};
 use forkline_macros::interface;
@@ -119,17 +119,8 @@ impl Module for Reader {
 unit!(J);
 impl Join for J {
     type Io<'a> = Empty<'a>;
-    fn on_path(&self, _: &Ctx, _: &Empty<'_>, _: Empty<'_>) -> Result<JoinStep, NodeError> {
-        Ok(JoinStep::Wait)
-    }
-}
-
-// Continues on the first path, without saying it may.
-unit!(FirstWins);
-impl Join for FirstWins {
-    type Io<'a> = Empty<'a>;
-    fn on_path(&self, _: &Ctx, _: &Empty<'_>, _: Empty<'_>) -> Result<JoinStep, NodeError> {
-        Ok(JoinStep::Done)
+    fn on_path(&self, _: &Ctx, _: &Empty<'_>, _: Empty<'_>) -> Result<(), NodeError> {
+        Ok(())
     }
 }
 
@@ -137,16 +128,15 @@ impl Join for FirstWins {
 unit!(LazyJoin);
 impl Join for LazyJoin {
     type Io<'a> = PriceOut<'a>;
-    fn on_path(&self, _: &Ctx, _: &PriceOut<'_>, _: PriceOut<'_>) -> Result<JoinStep, NodeError> {
-        Ok(JoinStep::Wait)
+    fn on_path(&self, _: &Ctx, _: &PriceOut<'_>, _: PriceOut<'_>) -> Result<(), NodeError> {
+        Ok(())
     }
 }
 
-// First answer wins, declared.
+// First answer wins.
 unit!(Early);
-impl Join for Early {
+impl PartialJoin for Early {
     type Io<'a> = Empty<'a>;
-    const DONE_EARLY: bool = true;
     fn on_path(&self, _: &Ctx, _: &Empty<'_>, _: Empty<'_>) -> Result<JoinStep, NodeError> {
         Ok(JoinStep::Done)
     }
@@ -170,10 +160,10 @@ impl Encode for EncMaybePrice {
 unit!(ReadingJoin);
 impl Join for ReadingJoin {
     type Io<'a> = PriceIn<'a>;
-    fn on_path(&self, _: &Ctx, path: &PriceIn<'_>, merged: PriceIn<'_>) -> Result<JoinStep, NodeError> {
+    fn on_path(&self, _: &Ctx, path: &PriceIn<'_>, merged: PriceIn<'_>) -> Result<(), NodeError> {
         saw("join path view", path.price().is_some());
         saw("join merged view", merged.price().is_some());
-        Ok(JoinStep::Wait)
+        Ok(())
     }
 }
 
@@ -210,9 +200,8 @@ fn registry() -> Arc<Registry> {
             .module::<Price>("Price")
             .module::<Reader>("Reader")
             .join::<J>("J")
-            .join::<FirstWins>("FirstWins")
             .join::<ReadingJoin>("ReadingJoin")
-            .join::<Early>("Early")
+            .partial_join::<Early>("Early")
             .join::<LazyJoin>("LazyJoin")
             .encode::<EncPrice>("EncPrice")
             .encode::<EncMaybePrice>("EncMaybePrice")
@@ -257,20 +246,11 @@ fn checks_reject(links: &str, nodes: &str) -> String {
     }
 }
 
-// A join may only continue early if its type says so: then the checks know
-// a path may never arrive.
+// A partial join may continue without some paths, so the checks count only
+// keys every path brings after it. (A `Join`, which always waits, has no
+// `Done` to return: see the `forkline` crate's documentation.)
 #[tokio::test(start_paused = true)]
-async fn a_join_that_returns_done_without_saying_so_fails() {
-    let links = r#""decode -> a", "decode -> b", "a -> j", "b -> j", "j -> encode""#;
-    let nodes = "a = { module = \"Price\", config = { delay_ms = 50 } }\nb = { module = \"Noop\" }\n\
-                 j = { module = \"FirstWins\" }\nencode = { module = \"EncPrice\" }";
-    let (status, body, _) = run("error", links, nodes).await;
-    assert!(matches!(status, Status::Error(_)), "{status:?} {body}");
-    assert!(body.contains("DONE_EARLY"), "{body}");
-}
-
-#[tokio::test(start_paused = true)]
-async fn after_a_join_that_may_be_done_early_a_key_one_path_writes_is_not_promised() {
+async fn after_a_partial_join_a_key_one_path_writes_is_not_promised() {
     let links = r#""decode -> a", "decode -> b", "a -> j", "b -> j", "j -> encode""#;
     let price = "a = { module = \"Price\", config = { delay_ms = 50 } }\nb = { module = \"Noop\" }\n\
                  j = { module = \"Early\" }";

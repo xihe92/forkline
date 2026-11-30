@@ -36,7 +36,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use forkline_core::{
     Branch, Build, BuildContext, BuildError, Ctx, CtxParts, Decode, Encode, Interface, Join, JoinStep, KeySpec, Module,
-    MultiBranch, NodeError, PlanError, Reply, RequestEnv, RequestId, RequestMap, ServiceRegistry, Slot, Terminal,
+    MultiBranch, NodeError, PartialJoin, PlanError, Reply, RequestEnv, RequestId, RequestMap, ServiceRegistry, Slot,
+    Terminal,
 };
 use forkline_engine::merge::merge_paths;
 use forkline_plan::OnConflict;
@@ -207,7 +208,7 @@ impl Outputs {
     }
 }
 
-/// The result of [`Harness::run_join`].
+/// The result of [`Harness::run_join`] and [`Harness::run_partial_join`].
 #[derive(Clone, Debug)]
 pub struct JoinOutcome {
     /// The merged map.
@@ -299,7 +300,8 @@ impl<M: Build> Harness<M> {
         self
     }
 
-    /// The map at the fork, for [`run_join`](Self::run_join).
+    /// The map at the fork, for [`run_join`](Self::run_join) and
+    /// [`run_partial_join`](Self::run_partial_join).
     pub fn fork_base(mut self, base: Inputs) -> Self {
         self.base = base;
         self
@@ -470,11 +472,14 @@ impl<M: Terminal> Harness<M> {
     }
 }
 
-impl<M: Join> Harness<M> {
-    /// Run a [`Join`] over the configured paths, in order, then apply the
-    /// merge rules exactly as the engine does.
-    pub fn run_join(self) -> Result<JoinOutcome, TestError> {
-        let contract = contract_of!(M);
+impl<M: Build> Harness<M> {
+    /// Fold the configured paths in order through `on_path`, stopping at
+    /// `Done`, then apply the merge rules exactly as the engine does.
+    fn fold_paths(
+        self,
+        contract: &'static [KeySpec],
+        on_path: impl Fn(&M, &Ctx, &mut RequestMap, &mut RequestMap, &[Slot]) -> Result<JoinStep, NodeError>,
+    ) -> Result<JoinOutcome, TestError> {
         let mut keys = Keys::from_contract(contract);
         for inputs in std::iter::once(&self.base).chain(&self.paths) {
             for (key, type_id, type_name, _) in &inputs.values {
@@ -492,15 +497,7 @@ impl<M: Join> Harness<M> {
         for changes in &self.paths {
             let mut path = base.clean_copy();
             Self::fill(&mut keys, &mut path, changes)?;
-            let step = self.timed(|| {
-                self.module.on_path(&cx, &M::Io::bind(&mut path, &slots), M::Io::bind(&mut merged, &slots))
-            })?;
-            if step == JoinStep::Done && !M::DONE_EARLY {
-                return Err(TestError::Node(NodeError::new(
-                    forkline_core::ErrorKind::Module,
-                    "returned JoinStep::Done, but its type doesn't set `Join::DONE_EARLY = true`",
-                )));
-            }
+            let step = self.timed(|| on_path(&self.module, &cx, &mut path, &mut merged, &slots))?;
             arrivals.push(path);
             if step == JoinStep::Done {
                 break;
@@ -515,5 +512,25 @@ impl<M: Join> Harness<M> {
             keeps_promises(contract, &merged, &slots)?;
         }
         Ok(JoinOutcome { outputs: Outputs { map: merged, names: keys.names }, conflicts, paths_seen })
+    }
+}
+
+impl<M: Join> Harness<M> {
+    /// Run a [`Join`] over the configured paths, in order, then apply the
+    /// merge rules exactly as the engine does.
+    pub fn run_join(self) -> Result<JoinOutcome, TestError> {
+        self.fold_paths(contract_of!(M), |module, cx, path, merged, slots| {
+            module.on_path(cx, &M::Io::bind(path, slots), M::Io::bind(merged, slots)).map(|()| JoinStep::Wait)
+        })
+    }
+}
+
+impl<M: PartialJoin> Harness<M> {
+    /// Run a [`PartialJoin`] over the configured paths, in order, until it
+    /// returns `Done`, then apply the merge rules exactly as the engine does.
+    pub fn run_partial_join(self) -> Result<JoinOutcome, TestError> {
+        self.fold_paths(contract_of!(M), |module, cx, path, merged, slots| {
+            module.on_path(cx, &M::Io::bind(path, slots), M::Io::bind(merged, slots))
+        })
     }
 }

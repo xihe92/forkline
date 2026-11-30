@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use forkline_core::{
-    Branch, Build, BuildError, Ctx, Decode, Empty, Encode, ErrorKind, Join, JoinStep, Module, MultiBranch, NoConfig,
-    NodeError, PlanError, Registry, Reply, RequestMap, Status, Terminal,
+    Branch, Build, BuildError, Ctx, Decode, Empty, Encode, ErrorKind, Join, Module, MultiBranch, NoConfig, NodeError,
+    PlanError, Registry, Reply, RequestMap, Status, Terminal,
 };
 use forkline_engine::merge::merge_paths;
 use forkline_engine::{Engine, Request};
@@ -188,8 +188,8 @@ impl Build for Wait {
 }
 impl Join for Wait {
     type Io<'a> = Empty<'a>;
-    fn on_path(&self, _: &Ctx, _: &Empty<'_>, _: Empty<'_>) -> Result<JoinStep, NodeError> {
-        Ok(JoinStep::Wait)
+    fn on_path(&self, _: &Ctx, _: &Empty<'_>, _: Empty<'_>) -> Result<(), NodeError> {
+        Ok(())
     }
 }
 
