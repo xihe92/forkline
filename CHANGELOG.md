@@ -62,9 +62,9 @@ see "Before 1.0.0" for what remains.
 
 ### After rc.1
 - The admin listener runs on its own Tokio runtime, on `forkline-admin`
-  threads (`[admin] worker_threads`, default 2), so admin work takes no time
-  from traffic and `/healthz` and `/readyz` answer while every traffic thread
-  is busy. `/metrics` is encoded on that runtime's blocking pool
+  threads (`[admin] worker_threads`, default 2), so admin work never holds
+  up a traffic thread (it still shares the machine's cores) and `/healthz`
+  and `/readyz` answer while every traffic thread is busy. `/metrics` is encoded on that runtime's blocking pool
   (`[admin] blocking_threads`, default 2); reload and rollback run on the
   main runtime's blocking pool.
 - The compatibility policy covers the JSON of the admin endpoints
@@ -109,10 +109,12 @@ see "Before 1.0.0" for what remains.
 - `forkline_services::layered_named` builds a client stack whose limit and
   breaker report under the service's name; the built-in HTTP and gRPC
   clients use it.
-- `scripts/admin-load-check.sh` runs nightly: serving p99 under a client
-  fetching the graph page, stats and `/metrics` as fast as it can, against
-  the same rate without it. On an M5, 23,000 admin requests a second left
-  traffic p99 at 0.25 ms (0.59 ms without admin load).
+- `scripts/admin-load-check.sh` runs nightly: serving p99 while a client
+  fetches the graph page, stats and `/metrics` 200 times a second, against
+  the same traffic without it; it fails if p99 rises more than 0.1 ms. On an
+  M5, p99 rose from 0.59 to 0.62 ms. A client sending as fast as it can
+  measures the machine rather than the server: on a 4-core CI runner, 9,700
+  admin requests a second doubled p99 by taking the server's cores.
 - Plans can be drawn: `forkline-plan graph FILE --plan NAME` (structure only)
   and `<service> graph --plan NAME` (with kinds and detached paths, or the
   full description with `--format json`), as SVG, DOT or Mermaid. The layout

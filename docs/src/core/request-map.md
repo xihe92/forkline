@@ -24,27 +24,48 @@ forkline::interface! {
 }
 ```
 
-It generates the struct `ReceiptsIo<'a>`, a view of the map with one accessor
-per key. The access word decides what the module may do with each key:
+It generates the struct `ReceiptsIo<'a>`, a view of the map with one method
+per thing the module may do with a key. Each key's access word says two
+things: what the module may do with the key, and whether the key is there
+before and after the module runs. The plan checks use the second part to make
+sure no node reads a key that might be missing.
 
-| Access | Generated methods | Load-time check |
-| --- | --- | --- |
-| `in` | `key()` returns `Option<&T>` | Written upstream on every path that reaches the node |
-| `opt` | `key()` returns `Option<&T>` | None: the key may be absent |
-| `out` | `set_key(value)` | None. The module must leave the key in the map: the engine fails it if it returns without it |
-| `inout` | `key()`, `set_key(value)`, `key_mut()` returns `Option<&mut T>`, `key_or_default()` the same after storing `T::default()` if the key is absent | None. Like `out`, the module must leave the key in the map |
-| `unset` | `unset_key()` | None; downstream nodes can't rely on the key |
-| `optunset` | `key()` and `unset_key()` | As `opt`, then as `unset`: the key may be absent, and downstream nodes can't rely on it |
-| `outunset` | `set_key(value)` and `unset_key()` | None; downstream nodes can't rely on the key, since it may be removed. Also the word for a key a module writes only sometimes |
-| `inoutunset` | every `inout` method and `unset_key()` | None; downstream nodes can't rely on the key, since it may be removed |
+| Word | The module may | Before it runs, the key | After it runs, the key |
+| --- | --- | --- | --- |
+| `in` | read it | must be there | is unchanged |
+| `opt` | read it | may be missing | is unchanged |
+| `out` | set it | may be missing | is there |
+| `inout` | read, set or change it | may be missing | is there |
+| `unset` | remove it | may be missing | may be missing |
+| `optunset` | read or remove it | may be missing | may be missing |
+| `outunset` | set or remove it | may be missing | may be missing |
+| `inoutunset` | read, set, change or remove it | may be missing | may be missing |
 
-The words ending in `unset` add removal to the word before it. `outunset` suits
-a module that sets a key in some requests and clears a stale one in others,
-such as a discount; `inoutunset` one that reads a key and then refreshes or
-removes it, such as a session token. `optunset` is for a join that folds each
-path's value of a key into another key: it reads the arriving path's value, then removes the key from the
-result, which makes the join's change win over the paths' (see
-[Values at a fork](#values-at-a-fork)).
+"Must be there" is checked when the plan loads: some node before this one
+leaves the key there on every path, or the plan is rejected. "Is there" is a
+promise the module makes: if it returns without the key, the engine fails it.
+
+To choose a word:
+
+- **Reading** a key: `in` if your module needs it, `opt` if it copes without
+  it.
+- **Writing** a key: `out` if your module sets it every time. If it sets it
+  only sometimes, or sometimes removes it, use `outunset`: nodes after it
+  then read the key as `opt`.
+- **Updating** a key: `inout` if the key is there when your module is done,
+  `inoutunset` if your module may leave it missing.
+- **Reading, then removing** a key: `optunset`. A join uses it to fold each
+  path's value into another key and drop the original (see
+  [Values at a fork](#values-at-a-fork)).
+
+The methods each word gives, for a key named `key`:
+
+| The module may | Methods |
+| --- | --- |
+| read | `key()`, returning `Option<&T>` |
+| set | `set_key(value)` |
+| change | `key_mut()`, returning `Option<&mut T>`; `key_or_default()`, the same after storing `T::default()` if the key is missing |
+| remove | `unset_key()` |
 
 Getters return `Option` even for `in` keys: the load-time check means a plan
 can't be built where an `in` key could be missing, but a module stays correct

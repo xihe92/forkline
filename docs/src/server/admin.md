@@ -29,8 +29,10 @@ Other callers get 403.
 The admin server runs on a Tokio runtime of its own, with `worker_threads`
 threads named `forkline-admin`, never on the threads that serve traffic:
 
-- **Admin work can't slow requests down.** A slow scrape or a reload takes no
-  time from traffic.
+- **Admin work doesn't hold up requests.** A slow scrape or a reload never
+  waits on, or makes wait, a thread that serves traffic. It does share the
+  machine's cores: 200 admin requests a second, about as many as 200 open
+  graph pages, add about 0.02 to 0.04 ms to traffic p99.
 - **Probes answer under overload.** With every traffic thread busy, `/healthz`
   and `/readyz` still answer at once, so a loaded pod isn't restarted because
   its probes timed out.
