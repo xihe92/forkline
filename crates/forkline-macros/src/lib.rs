@@ -97,7 +97,13 @@ impl Parse for Field {
 
 /// `T` when `ty` is `Option<T>` (or a path ending in `Option<T>`).
 fn option_inner(ty: &Type) -> Option<Type> {
-    let Type::Path(path) = ty else { return None };
+    // A type passed in by another macro arrives wrapped in an invisible group.
+    let path = match ty {
+        Type::Group(group) => return option_inner(&group.elem),
+        Type::Paren(paren) => return option_inner(&paren.elem),
+        Type::Path(path) => path,
+        _ => return None,
+    };
     if path.qself.is_some() {
         return None;
     }

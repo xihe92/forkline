@@ -1227,3 +1227,59 @@ fn a_write_before_the_engraving_may_not_go_round_it_to_a_join() {
     );
     assert!(!e.iter().any(|m| m.contains("engrave")), "{e:?}");
 }
+
+#[test]
+fn a_value_written_before_the_paths_part_is_no_change_where_they_meet() {
+    // `d`'s value is in the map at `f`, where the paths part, so the path
+    // through `x` brings no change to `j`: only `e`'s engraving does.
+    let e = flow_errors(
+        r#""decode -> d", "d -> f", "f -> e", "f -> x", "e -> j", "x -> j", "j -> encode""#,
+        "d = { module = \"Draft\" }\nf = { module = \"Noop\" }\ne = { module = \"Work\" }\nx = { module = \"Noop\" }\n\
+         j = { module = \"J\" }",
+    );
+    assert!(e.is_empty(), "{e:?}");
+    // The same when `d` itself is where the paths part.
+    let e = flow_errors(
+        r#""decode -> d", "d -> e", "d -> j", "e -> j", "j -> encode""#,
+        "d = { module = \"Draft\" }\ne = { module = \"Work\" }\nj = { module = \"J\" }",
+    );
+    assert!(e.is_empty(), "{e:?}");
+}
+
+#[test]
+fn a_write_is_judged_with_each_choice_before_it_is_rejected() {
+    // `d` writes it and `pick` decides: with `x`, `e` engraves it; with `y`,
+    // `d`'s value goes round `e` through `j1`. Looked at once, both could
+    // reach `j2`. But with `x`, `j1` gets only `decode`'s path, without
+    // `d`'s value; with `y`, `e` doesn't run. So they never meet.
+    let links = r#""decode -> d", "d -> pick", "pick -> e : x", "pick -> j1 : y", "decode -> j1", "e -> j2",
+                   "j1 -> j2", "j2 -> encode""#;
+    let nodes = "d = { module = \"Draft\" }\npick = { module = \"Pick\" }\ne = { module = \"Work\" }\n\
+                 j1 = { module = \"J\" }\nj2 = { module = \"J\" }";
+    let once = |e: Vec<String>| e.into_iter().filter(|m| m.contains("engrave")).collect::<Vec<_>>();
+    assert_eq!(once(flow_errors(links, nodes)), Vec::<String>::new());
+    // With the cases capped too low, it is rejected, and the message says why.
+    let e = once(flow_errors_with(links, nodes, "choice_cases = 1"));
+    assert_eq!(
+        e,
+        ["plan `p`, node `d`: writes `result_text` before `e` engraves it, and its value also goes round `e` to \
+          meet the engraved one at `j2` (stopped after `choice_cases` = 1 cases of branch choices; raise it, or \
+          make every write of it `tentative`, or engrave it only once)"]
+    );
+    // With no cases tried, the quick rules alone decide.
+    assert_eq!(once(flow_errors_with(links, nodes, "choice_cases = 0")).len(), 1);
+}
+
+#[test]
+fn a_case_judges_changes_against_the_joins_owner_in_the_whole_plan() {
+    // With `x`, `d` writes it and forks: `e` engraves it, and `d`'s value
+    // also goes straight to `j`. In what that case leaves, `d` looks like
+    // `j`'s owner, so its value would look unchanged. But at run time `j`
+    // merges against `pick`, its owner in the whole plan, where the key
+    // isn't written: both values are changes, and they meet.
+    let e = flow_errors(
+        r#""decode -> pick", "pick -> d : x", "pick -> e : y", "d -> e", "d -> j", "e -> j", "j -> encode""#,
+        "pick = { module = \"Pick\" }\nd = { module = \"Draft\" }\ne = { module = \"Work\" }\nj = { module = \"J\" }",
+    );
+    assert!(e.iter().any(|m| m.contains("node `d`: writes `result_text` before `e` engraves it")), "{e:?}");
+}

@@ -681,7 +681,7 @@ proptest! {
 
         // The written-once and data checks run only once the shape is
         // valid. Their messages, and only theirs, name a key.
-        let once_error = |m: &String| m.contains(" engraved it (") || m.contains(" engraves; both can run");
+        let once_error = |m: &String| m.contains("engrave");
         let data_error = |m: &String| m.contains(": reads `");
         let shape_ok = errors.iter().all(|m| once_error(m) || data_error(m));
         if std::env::var_os("RULES_WHY").is_some() {

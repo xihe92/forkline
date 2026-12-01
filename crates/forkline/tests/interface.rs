@@ -35,6 +35,23 @@ forkline::interface! {
     }
 }
 
+/// A contract built by another macro: the key's type arrives wrapped in an
+/// invisible group, and `Option<T>` must still read as "may be absent".
+macro_rules! through_a_macro {
+    ($name:ident, $ty:ty) => {
+        forkline::interface! {
+            pub struct $name { read coupon: $ty }
+        }
+    };
+}
+through_a_macro!(ViaMacro, Option<String>);
+
+#[test]
+fn an_option_passed_through_another_macro_is_an_optional_read() {
+    assert_eq!(ViaMacro::CONTRACT[0].access, Access::ReadOpt);
+    assert_eq!((ViaMacro::CONTRACT[0].type_name)(), "alloc::string::String");
+}
+
 #[test]
 fn the_contract_lists_every_key_in_order() {
     let c = AllIo::CONTRACT;

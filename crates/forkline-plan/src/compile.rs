@@ -510,7 +510,6 @@ fn check_data_flow(
     keys: &KeyTable,
     diags: &mut Vec<Diagnostic>,
 ) {
-    let n = graph.names.len();
     let configs: Vec<_> = plan.nodes.values().collect();
     let entry = |i: usize| configs.get(i).and_then(|c| registry.get(&c.module));
     let contract = |i: usize| entry(i).map(|e| e.contract()).unwrap_or(&[]);
@@ -530,8 +529,7 @@ fn check_data_flow(
         kind: &kind,
     };
 
-    let kinds: Vec<Option<NodeKind>> = (0..n).map(kind).collect();
-    check_written_once(name, graph, &flow, &order, &kinds, &contract, &slots, keys, diags);
+    check_written_once(name, graph, &flow, &order, &kind, plan.choice_cases, &contract, &slots, keys, diags);
 
     let (seen, left) = data.available(graph, &flow, &kind);
     for &i in &order {
@@ -602,19 +600,26 @@ fn check_data_flow(
 /// An engraved key is written once: no other write of it may come after
 /// the engraving, or run in the same request and meet it at a join. Writes
 /// on different arms of one branch never both run, and paths that never meet
-/// never merge, so those are fine; so are writes before the engraving.
+/// never merge, so those are fine; so are writes before the engraving whose
+/// value doesn't go round it to a join. A pair the quick rules flag is tried
+/// again with each combination of the branch and multibranch choices around
+/// it, up to the plan's `choice_cases`, and rejected only if one of them
+/// really clashes.
 #[allow(clippy::too_many_arguments)]
 fn check_written_once<'s>(
     name: &str,
     graph: &PlanGraph,
     flow: &Flow<'_>,
     order: &[usize],
-    kinds: &[Option<NodeKind>],
+    kind: &dyn Fn(usize) -> Option<NodeKind>,
+    cap: usize,
     contract: &dyn Fn(usize) -> &'static [KeySpec],
     slots: &dyn Fn(usize) -> &'s [Slot],
     keys: &KeyTable,
     diags: &mut Vec<Diagnostic>,
 ) {
+    let n = graph.names.len();
+    let kinds: Vec<Option<NodeKind>> = (0..n).map(kind).collect();
     // Each key's writers, in run order, with how they write it.
     let mut writers: Vec<Vec<(usize, Access)>> = vec![Vec::new(); keys.len()];
     for &i in order {
@@ -636,53 +641,101 @@ fn check_written_once<'s>(
                 continue;
             }
             for &(w, how) in list {
-                if w == e {
+                if w == e || reported.contains(&(e.min(w), e.max(w))) {
                     continue;
                 }
+                let Some(found) = clash(graph, flow, &flow.idom, order, &kinds, e, w) else {
+                    continue;
+                };
+                // Confirm it with each combination of the choices around the
+                // two writes: the quick rules can't tell when the same choice
+                // keeps them apart.
+                let mut around = flow.reach[e].clone();
+                around.union_with(&flow.reach[w]);
+                let verdict = match cap {
+                    0 => Verdict::Off,
+                    cap => {
+                        each_case(graph, order, kind, &|case| case.leading_to_any(&around), cap, &mut |case, kind| {
+                            let case_flow = Flow::new(case, order);
+                            let case_kinds: Vec<Option<NodeKind>> = (0..n).map(kind).collect();
+                            clash(case, &case_flow, &flow.idom, order, &case_kinds, e, w).map(|_| String::new())
+                        })
+                    }
+                };
+                if matches!(verdict, Verdict::Fine) {
+                    continue;
+                }
+                reported.insert((e.min(w), e.max(w)));
                 let verb = if how == Access::Erased { "removes" } else { "writes" };
-                let fix = "make every write of it `tentative`, or engrave it only once";
-                if flow.reach[w].contains(e) {
-                    // A write before the engraving is fine, unless its value
-                    // also goes round the engraving and meets it at a join.
-                    if let Some(meets) = flow.bypass_meets(w, e, order, kinds)
-                        && reported.insert((e.min(w), e.max(w)))
-                    {
-                        let message = format!(
+                let fix =
+                    format!("{}make every write of it `tentative`, or engrave it only once", verdict.stopped(cap));
+                let (at_node, message) = match found {
+                    Clash::After => (w, format!("{verb} `{key}` after `{}` engraved it ({fix})", graph.names[e])),
+                    Clash::Round(meets) => (
+                        w,
+                        format!(
                             "{verb} `{key}` before `{}` engraves it, and its value also goes round `{}` to meet the \
                              engraved one at `{}` ({fix})",
                             graph.names[e], graph.names[e], graph.names[meets]
-                        );
-                        diags.push(Diagnostic::node(name, &graph.names[w], message));
+                        ),
+                    ),
+                    Clash::Together(meets) => {
+                        // Reported at the other writer; between two
+                        // engravings, at the later one.
+                        let (at_node, engraver) =
+                            if how == Access::Engraved && at(w) < at(e) { (e, w) } else { (w, e) };
+                        (
+                            at_node,
+                            format!(
+                                "{verb} `{key}`, which `{}` engraves; both can run in one request, and their paths \
+                                 meet at `{}` ({fix})",
+                                graph.names[engraver], graph.names[meets]
+                            ),
+                        )
                     }
-                    continue;
-                }
-                if flow.reach[e].contains(w) {
-                    if reported.insert((e.min(w), e.max(w))) {
-                        let message = format!("{verb} `{key}` after `{}` engraved it ({fix})", graph.names[e]);
-                        diags.push(Diagnostic::node(name, &graph.names[w], message));
-                    }
-                    continue;
-                }
-                // Neither comes after the other: a problem when both can run
-                // in one request and their paths meet, so their values merge.
-                let meets = order.iter().copied().find(|&x| flow.reach[e].contains(x) && flow.reach[w].contains(x));
-                let (Some(meets), Some(_)) = (meets, flow.both_arrive(graph.root, e, w, usize::MAX, kinds)) else {
-                    continue;
                 };
-                if reported.insert((e.min(w), e.max(w))) {
-                    // Reported at the other writer; between two engravings,
-                    // at the later one.
-                    let (at_node, engraver) = if how == Access::Engraved && at(w) < at(e) { (e, w) } else { (w, e) };
-                    let message = format!(
-                        "{verb} `{key}`, which `{}` engraves; both can run in one request, and their paths meet at \
-                         `{}` ({fix})",
-                        graph.names[engraver], graph.names[meets]
-                    );
-                    diags.push(Diagnostic::node(name, &graph.names[at_node], message));
-                }
+                diags.push(Diagnostic::node(name, &graph.names[at_node], message));
             }
         }
     }
+}
+
+/// How another write of a key can clash with its engraving.
+enum Clash {
+    /// It comes after the engraving.
+    After,
+    /// Both can run in one request, and their paths meet at this node.
+    Together(usize),
+    /// It comes before, and its value also goes round the engraving to meet
+    /// it at this node.
+    Round(usize),
+}
+
+/// Whether `w`, another write of the key engraved at `e`, may clash with it
+/// in `graph` (the whole plan, or what a case leaves of it). `owners` are
+/// the joins' owners in the whole plan, where they merge at run time.
+fn clash(
+    graph: &PlanGraph,
+    flow: &Flow<'_>,
+    owners: &[Option<usize>],
+    order: &[usize],
+    kinds: &[Option<NodeKind>],
+    e: usize,
+    w: usize,
+) -> Option<Clash> {
+    let runs = &flow.reach[graph.root];
+    if !runs.contains(e) || !runs.contains(w) {
+        return None;
+    }
+    if flow.reach[w].contains(e) {
+        return flow.bypass_meets(w, e, owners, order, kinds).map(Clash::Round);
+    }
+    if flow.reach[e].contains(w) {
+        return Some(Clash::After);
+    }
+    let meets = order.iter().copied().find(|&x| flow.reach[e].contains(x) && flow.reach[w].contains(x))?;
+    flow.both_arrive(graph.root, e, w, usize::MAX, kinds)?;
+    Some(Clash::Together(meets))
 }
 
 /// What trying every choice found for one read.
@@ -824,76 +877,109 @@ impl Data<'_> {
     /// When every choice before `i` is fixed, the rules above are checked on
     /// what is left. At most `cap` cases are tried.
     fn every_choice(&self, graph: &PlanGraph, i: usize, slot: usize, cap: usize) -> Verdict {
-        let mut kept: Vec<Vec<bool>> = graph.children.iter().map(|c| vec![true; c.len()]).collect();
-        let mut fixed = vec![false; graph.names.len()];
-        let mut picks = Vec::new();
-        let mut cases = 0;
-        self.try_case(graph, i, slot, cap, &mut kept, &mut fixed, &mut picks, &mut cases)
+        each_case(graph, self.order, self.kind, &|case| case.leading_to(i), cap, &mut |case, kind| {
+            if !case.leading_to(i).contains(i) {
+                return None; // `i` doesn't run in this case
+            }
+            let flow = Flow::new(case, self.order);
+            let (seen, left) = self.available(case, &flow, kind);
+            self.misses(case, &seen, &left, i, slot)
+        })
     }
+}
 
-    #[allow(clippy::too_many_arguments)]
-    fn try_case(
-        &self,
-        graph: &PlanGraph,
-        i: usize,
-        slot: usize,
-        cap: usize,
-        kept: &mut Vec<Vec<bool>>,
-        fixed: &mut Vec<bool>,
-        picks: &mut Vec<usize>,
-        cases: &mut usize,
-    ) -> Verdict {
-        let case = cut(graph, kept);
-        let leads_to_i = case.leading_to(i);
-        let next = self.order.iter().copied().find(|&c| {
-            !fixed[c]
-                && (self.kind)(c).is_some_and(NodeKind::is_branching)
-                && leads_to_i.contains(c)
-                && !graph.children[c].is_empty()
-        });
-        let Some(c) = next else {
-            *cases += 1;
-            if *cases > cap {
-                return Verdict::TooMany;
-            }
-            if !leads_to_i.contains(i) {
-                return Verdict::Fine; // `i` doesn't run in this case
-            }
-            let order: Vec<usize> = self.order.to_vec();
-            let flow = Flow::new(&case, &order);
-            let multi = |x: usize| (self.kind)(x) == Some(NodeKind::MultiBranch);
-            // A multibranch whose arms are picked runs them all, like a fork.
-            let kind = |x: usize| if fixed[x] && multi(x) { Some(NodeKind::Module) } else { (self.kind)(x) };
-            let (seen, left) = self.available(&case, &flow, &kind);
-            return match self.misses(&case, &seen, &left, i, slot) {
-                None => Verdict::Fine,
-                Some(why) => Verdict::Fails { case: describe(graph, kept, picks, &multi), why },
-            };
-        };
-        let arms = graph.children[c].len();
-        let options: Box<dyn Iterator<Item = Vec<bool>>> = if (self.kind)(c) == Some(NodeKind::Branch) {
-            Box::new((0..arms).map(move |a| (0..arms).map(|b| a == b).collect()))
-        } else {
-            // Every set of arms, none included. Past 63 arms, the cap stops it.
-            let sets = if arms >= 64 { u64::MAX } else { (1u64 << arms) - 1 };
-            Box::new((0..=sets).map(move |set| (0..arms).map(|b| b < 64 && set >> b & 1 == 1).collect()))
-        };
-        fixed[c] = true;
-        picks.push(c);
-        let saved = kept[c].clone();
-        let mut verdict = Verdict::Fine;
-        for option in options {
-            kept[c] = option;
-            verdict = self.try_case(graph, i, slot, cap, kept, fixed, picks, cases);
-            if !matches!(verdict, Verdict::Fine) {
-                break;
-            }
+/// Try each combination of the branch and multibranch choices that lead to
+/// the nodes `focus` names, judging what each leaves of the plan. A case
+/// fixes what some branches and multibranches pick: the arms they don't pick
+/// are cut, and so is whatever no longer runs. A multibranch with its arms
+/// picked runs them all, like a fork. Choices are fixed in topological
+/// order, and only those that still run and still lead to `focus`. When
+/// every such choice is fixed, `judge` says why the case fails, if it does.
+/// At most `cap` cases are tried.
+fn each_case(
+    graph: &PlanGraph,
+    order: &[usize],
+    kind: &dyn Fn(usize) -> Option<NodeKind>,
+    focus: &dyn Fn(&PlanGraph) -> FixedBitSet,
+    cap: usize,
+    judge: &mut Judge<'_>,
+) -> Verdict {
+    let mut state = Cases {
+        kept: graph.children.iter().map(|c| vec![true; c.len()]).collect(),
+        fixed: vec![false; graph.names.len()],
+        picks: Vec::new(),
+        count: 0,
+    };
+    next_case(graph, order, kind, focus, cap, judge, &mut state)
+}
+
+/// Why a case fails, given what it leaves of the plan and each node's kind
+/// in it; `None` when it is fine.
+type Judge<'j> = dyn FnMut(&PlanGraph, &dyn Fn(usize) -> Option<NodeKind>) -> Option<String> + 'j;
+
+/// The choices fixed so far, and how many cases were judged.
+struct Cases {
+    kept: Vec<Vec<bool>>,
+    fixed: Vec<bool>,
+    picks: Vec<usize>,
+    count: usize,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn next_case(
+    graph: &PlanGraph,
+    order: &[usize],
+    kind: &dyn Fn(usize) -> Option<NodeKind>,
+    focus: &dyn Fn(&PlanGraph) -> FixedBitSet,
+    cap: usize,
+    judge: &mut Judge<'_>,
+    st: &mut Cases,
+) -> Verdict {
+    let case = cut(graph, &st.kept);
+    let leads = focus(&case);
+    let next = order.iter().copied().find(|&c| {
+        !st.fixed[c]
+            && kind(c).is_some_and(NodeKind::is_branching)
+            && leads.contains(c)
+            && !graph.children[c].is_empty()
+    });
+    let multi = |x: usize| kind(x) == Some(NodeKind::MultiBranch);
+    let Some(c) = next else {
+        st.count += 1;
+        if st.count > cap {
+            return Verdict::TooMany;
         }
-        kept[c] = saved;
-        picks.pop();
-        fixed[c] = false;
-        verdict
+        let fixed = &st.fixed;
+        // A multibranch whose arms are picked runs them all, like a fork.
+        let case_kind = |x: usize| if fixed[x] && multi(x) { Some(NodeKind::Module) } else { kind(x) };
+        return match judge(&case, &case_kind) {
+            None => Verdict::Fine,
+            Some(why) => Verdict::Fails { case: describe(graph, &st.kept, &st.picks, &multi), why },
+        };
+    };
+    let arms = graph.children[c].len();
+    let options: Box<dyn Iterator<Item = Vec<bool>>> = if kind(c) == Some(NodeKind::Branch) {
+        Box::new((0..arms).map(move |a| (0..arms).map(|b| a == b).collect()))
+    } else {
+        // Every set of arms, none included. Past 63 arms, the cap stops it.
+        let sets = if arms >= 64 { u64::MAX } else { (1u64 << arms) - 1 };
+        Box::new((0..=sets).map(move |set| (0..arms).map(|b| b < 64 && set >> b & 1 == 1).collect()))
+    };
+    st.fixed[c] = true;
+    st.picks.push(c);
+    let saved = st.kept[c].clone();
+    let mut verdict = Verdict::Fine;
+    for option in options {
+        st.kept[c] = option;
+        verdict = next_case(graph, order, kind, focus, cap, judge, st);
+        if !matches!(verdict, Verdict::Fine) {
+            break;
+        }
     }
+    st.kept[c] = saved;
+    st.picks.pop();
+    st.fixed[c] = false;
+    verdict
 }
 
 /// The plan with the links `kept` marks, less what the root no longer
@@ -934,6 +1020,14 @@ impl PlanGraph {
     /// The nodes that run and can reach `i` through the links there are
     /// (`i` itself included, when it runs).
     fn leading_to(&self, i: usize) -> FixedBitSet {
+        let mut target = FixedBitSet::with_capacity(self.names.len());
+        target.insert(i);
+        self.leading_to_any(&target)
+    }
+
+    /// The nodes that run and can reach any of `targets` (those of them that
+    /// run included).
+    fn leading_to_any(&self, targets: &FixedBitSet) -> FixedBitSet {
         let mut runs = FixedBitSet::with_capacity(self.names.len());
         runs.insert(self.root);
         let mut stack = vec![self.root];
@@ -945,11 +1039,10 @@ impl PlanGraph {
             }
         }
         let mut to_i = FixedBitSet::with_capacity(self.names.len());
-        if !runs.contains(i) {
-            return to_i;
+        let mut stack: Vec<usize> = targets.ones().filter(|&t| runs.contains(t)).collect();
+        for &t in &stack {
+            to_i.insert(t);
         }
-        to_i.insert(i);
-        let mut stack = vec![i];
         while let Some(x) = stack.pop() {
             for &p in &self.parents[x] {
                 if runs.contains(p) && !to_i.put(p) {
@@ -1108,11 +1201,19 @@ impl<'g> Flow<'g> {
     }
 
     /// Where a value written at `w`, which reaches `e`, can also go round `e`
-    /// and arrive at a join in the same request as `e`'s own value: the
-    /// first node reachable from `e`, and from `w` without passing `e`, where
-    /// a path from each side can both arrive. `e` may run by routes that
-    /// don't pass `w`, so every route from the root counts.
-    fn bypass_meets(&self, w: usize, e: usize, order: &[usize], kinds: &[Option<NodeKind>]) -> Option<usize> {
+    /// and arrive at a join in the same request as `e`'s own value, as a
+    /// change: the first node reachable from `e`, and from `w` without
+    /// passing `e`, whose owner comes before `w`, and where a path from each
+    /// side can both arrive. `e` may run by routes that don't pass `w`, so
+    /// every route from the root counts.
+    fn bypass_meets(
+        &self,
+        w: usize,
+        e: usize,
+        owners: &[Option<usize>],
+        order: &[usize],
+        kinds: &[Option<NodeKind>],
+    ) -> Option<usize> {
         let n = self.graph.names.len();
         let mut round = FixedBitSet::with_capacity(n);
         let mut stack = vec![w];
@@ -1125,7 +1226,10 @@ impl<'g> Flow<'g> {
             }
         }
         order.iter().copied().find(|&i| {
-            self.reach[e].contains(i) && round.contains(i) && {
+            // The join merges against the map where its paths part, at its
+            // owner: a value written there or before it is no change.
+            let after_parting = owners.get(i).copied().flatten().is_some_and(|d| d != w && self.reach[d].contains(w));
+            after_parting && self.reach[e].contains(i) && round.contains(i) && {
                 let parents = &self.graph.parents[i];
                 parents.iter().any(|&p| {
                     self.reach[e].contains(p)
