@@ -1196,3 +1196,34 @@ fn tentative_writes_and_erasures_may_come_before_the_engraving() {
     );
     assert!(e.is_empty(), "{e:?}");
 }
+
+#[test]
+fn a_write_before_the_engraving_may_not_go_round_it_to_a_join() {
+    // `d` writes it, `s` engraves it after `d`, but `d`'s path also goes
+    // straight to `j`, where the two values meet.
+    let e = flow_errors(
+        r#""decode -> d", "decode -> s", "d -> s", "d -> j", "s -> j", "j -> encode""#,
+        "d = { module = \"Draft\" }\ns = { module = \"Settle\" }\nj = { module = \"J\" }",
+    );
+    assert_eq!(
+        e,
+        ["plan `p`, node `d`: writes `result_text` before `s` engraves it, and its value also goes round `s` to \
+          meet the engraved one at `j` (make every write of it `tentative`, or engrave it only once)"]
+    );
+    // `s` runs even when `pick` sends `d`'s path round it: `a` reaches `s`
+    // too. So both values can arrive at `j` in one request.
+    let links = r#""decode -> d", "decode -> a", "d -> pick", "pick -> x : x", "pick -> j : y", "a -> s", "x -> s",
+                   "s -> j", "j -> encode""#;
+    let nodes = "d = { module = \"Draft\" }\na = { module = \"Noop\" }\npick = { module = \"Pick\" }\n\
+                 x = { module = \"Noop\" }\ns = { module = \"Settle\" }\nj = { module = \"J\" }";
+    let e = flow_errors(links, nodes);
+    assert!(e.iter().any(|m| m.contains("node `d`: writes `result_text` before `s` engraves it")), "{e:?}");
+    // Without `a`, only `d`'s path leads to `s`: through arm `x` it is
+    // engraved, through arm `y` it isn't, and the two never meet.
+    let e = flow_errors(
+        r#""decode -> d", "d -> pick", "pick -> s : x", "pick -> y : y", "s -> j", "y -> j", "j -> encode""#,
+        "d = { module = \"Draft\" }\npick = { module = \"Pick\" }\ns = { module = \"Work\" }\ny = { module = \"Noop\" }\n\
+         j = { module = \"J\" }",
+    );
+    assert!(!e.iter().any(|m| m.contains("engrave")), "{e:?}");
+}

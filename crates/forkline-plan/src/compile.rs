@@ -520,29 +520,10 @@ fn check_data_flow(
 
     let order = topo_order(graph);
     let flow = Flow::new(graph, &order);
-    // The keys each node may change (write or remove), and may remove.
-    let keys_where = |pick: &dyn Fn(Access) -> bool| -> Vec<FixedBitSet> {
-        (0..n)
-            .map(|i| {
-                let mut t = FixedBitSet::with_capacity(keys.len());
-                for (spec, &slot) in contract(i).iter().zip(slots(i)) {
-                    if pick(spec.access) {
-                        t.insert(slot as usize);
-                    }
-                }
-                t
-            })
-            .collect()
-    };
-    let touches = keys_where(&|a| a.writes());
-    let removals = keys_where(&|a| a.removes());
     let data = Data {
         contract: &contract,
         slots: &slots,
         keys: keys.len(),
-        touches: &touches,
-        removals: &removals,
-        drop: plan.on_conflict == OnConflict::Drop,
         partial: &partial,
         owners: &flow.idom,
         order: &order,
@@ -655,11 +636,26 @@ fn check_written_once<'s>(
                 continue;
             }
             for &(w, how) in list {
-                if w == e || flow.reach[w].contains(e) {
-                    continue; // the same node, or a write before the engraving
+                if w == e {
+                    continue;
                 }
                 let verb = if how == Access::Erased { "removes" } else { "writes" };
                 let fix = "make every write of it `tentative`, or engrave it only once";
+                if flow.reach[w].contains(e) {
+                    // A write before the engraving is fine, unless its value
+                    // also goes round the engraving and meets it at a join.
+                    if let Some(meets) = flow.bypass_meets(w, e, order, kinds)
+                        && reported.insert((e.min(w), e.max(w)))
+                    {
+                        let message = format!(
+                            "{verb} `{key}` before `{}` engraves it, and its value also goes round `{}` to meet the \
+                             engraved one at `{}` ({fix})",
+                            graph.names[e], graph.names[e], graph.names[meets]
+                        );
+                        diags.push(Diagnostic::node(name, &graph.names[w], message));
+                    }
+                    continue;
+                }
                 if flow.reach[e].contains(w) {
                     if reported.insert((e.min(w), e.max(w))) {
                         let message = format!("{verb} `{key}` after `{}` engraved it ({fix})", graph.names[e]);
@@ -716,9 +712,6 @@ struct Data<'a> {
     contract: &'a dyn Fn(usize) -> &'static [KeySpec],
     slots: &'a dyn Fn(usize) -> &'a [Slot],
     keys: usize,
-    touches: &'a [FixedBitSet],
-    removals: &'a [FixedBitSet],
-    drop: bool,
     partial: &'a dyn Fn(usize) -> bool,
     /// Each join's owner in the whole plan: at run time a join merges against
     /// the map there, whichever arms ran.
@@ -737,8 +730,7 @@ impl Data<'_> {
         kind: &dyn Fn(usize) -> Option<NodeKind>,
     ) -> (Vec<FixedBitSet>, Vec<FixedBitSet>) {
         let n = graph.names.len();
-        let meeting =
-            Meeting { touches: self.touches, removals: self.removals, drop: self.drop, kind, partial: self.partial };
+        let meeting = Meeting { kind, partial: self.partial };
         let mut seen = vec![FixedBitSet::with_capacity(self.keys); n];
         let mut left = vec![FixedBitSet::with_capacity(self.keys); n];
         for &i in self.order {
@@ -764,12 +756,11 @@ impl Data<'_> {
                 }
             };
             seen[i] = available.clone();
+            // Only an engraving makes a key available. Nothing can change or
+            // remove it afterwards: the written-once check rejects that.
             for (spec, &slot) in (self.contract)(i).iter().zip((self.slots)(i)) {
                 if spec.access.promises() {
                     available.insert(slot as usize);
-                } else if spec.access.removes() {
-                    // A node that may remove the key leaves nothing to rely on.
-                    available.set(slot as usize, false);
                 }
             }
             left[i] = available;
@@ -805,28 +796,17 @@ impl Data<'_> {
     }
 
     /// Why `slot` isn't available at node `i`: walk back through single links
-    /// to the node that removed it, or to the meeting point where a path
-    /// lacks it. Empty when the walk finds neither.
+    /// to the meeting point where a path lacks it. Empty when the walk finds
+    /// none.
     fn explain(&self, graph: &PlanGraph, left: &[FixedBitSet], i: usize, slot: usize) -> String {
         let mut cur = i;
         for _ in 0..graph.names.len() {
             match graph.parents[cur].as_slice() {
                 [] => break,
-                [p] => {
-                    if self.removals[*p].contains(slot) {
-                        return format!("`{}` may remove it", graph.names[*p]);
-                    }
-                    cur = *p;
-                }
+                [p] => cur = *p,
                 many => {
                     if let Some(&p) = many.iter().find(|&&p| !left[p].contains(slot)) {
                         return format!("the path through `{}` may not have it", graph.names[p]);
-                    }
-                    // Every link has it: only a conflict can lose it.
-                    if self.drop {
-                        return "it may change on more than one path, and with on_conflict = \"drop\" a key that \
-                                conflicts is removed"
-                            .to_owned();
                     }
                     break;
                 }
@@ -1038,18 +1018,10 @@ struct Flow<'g> {
     idom: Vec<Option<usize>>,
     /// The nodes reachable from each node, itself included.
     reach: Vec<FixedBitSet>,
-    /// The nodes each node is reachable from, itself included.
-    reached_from: Vec<FixedBitSet>,
 }
 
 /// What the data check knows where links meet.
 struct Meeting<'a> {
-    /// The keys each node may change.
-    touches: &'a [FixedBitSet],
-    /// The keys each node may remove.
-    removals: &'a [FixedBitSet],
-    /// `on_conflict = "drop"`: paths that both change a key may lose it.
-    drop: bool,
     kind: &'a dyn Fn(usize) -> Option<NodeKind>,
     /// Partial joins: they may continue before every path arrives.
     partial: &'a dyn Fn(usize) -> bool,
@@ -1076,16 +1048,7 @@ impl<'g> Flow<'g> {
             }
             reach[i] = bits;
         }
-        let mut reached_from = vec![FixedBitSet::with_capacity(n); n];
-        for &i in order {
-            let mut bits = FixedBitSet::with_capacity(n);
-            bits.insert(i);
-            for &p in &graph.parents[i] {
-                bits.union_with(&reached_from[p]);
-            }
-            reached_from[i] = bits;
-        }
-        Self { graph, idom, reach, reached_from }
+        Self { graph, idom, reach }
     }
 
     fn dominators_of(&self, mut i: usize) -> Vec<usize> {
@@ -1144,31 +1107,37 @@ impl<'g> Flow<'g> {
         ap.iter().filter(|c| aq.contains(c) && **c != i).find_map(|&c| self.both_arrive(c, p, q, i, kinds))
     }
 
-    /// Whether every changed value reaching `targets` from the nodes `sources`
-    /// is the same: one of them, `x`, is passed on every route from any other
-    /// to any target. Each node runs at most once in a request, so whatever a
-    /// path holds after `x` is `x`'s value, and a route that passes none of
-    /// `sources` changed nothing.
-    fn funnelled(&self, sources: &[usize], targets: &[usize]) -> bool {
+    /// Where a value written at `w`, which reaches `e`, can also go round `e`
+    /// and arrive at a join in the same request as `e`'s own value: the
+    /// first node reachable from `e`, and from `w` without passing `e`, where
+    /// a path from each side can both arrive. `e` may run by routes that
+    /// don't pass `w`, so every route from the root counts.
+    fn bypass_meets(&self, w: usize, e: usize, order: &[usize], kinds: &[Option<NodeKind>]) -> Option<usize> {
         let n = self.graph.names.len();
-        sources.iter().any(|&x| {
-            sources.iter().filter(|&&y| y != x).all(|&y| {
-                // Can `y` reach a target without passing `x`?
-                let mut seen = FixedBitSet::with_capacity(n);
-                let mut stack = vec![y];
-                while let Some(v) = stack.pop() {
-                    if targets.contains(&v) {
-                        return false;
-                    }
-                    for (c, _) in &self.graph.children[v] {
-                        if *c != x && !seen.put(*c) {
-                            stack.push(*c);
-                        }
-                    }
+        let mut round = FixedBitSet::with_capacity(n);
+        let mut stack = vec![w];
+        round.insert(w);
+        while let Some(v) = stack.pop() {
+            for (c, _) in &self.graph.children[v] {
+                if *c != e && !round.put(*c) {
+                    stack.push(*c);
                 }
-                true
-            })
-        }) || sources.is_empty()
+            }
+        }
+        order.iter().copied().find(|&i| {
+            self.reach[e].contains(i) && round.contains(i) && {
+                let parents = &self.graph.parents[i];
+                parents.iter().any(|&p| {
+                    self.reach[e].contains(p)
+                        && parents.iter().any(|&q| {
+                            q != p
+                                && round.contains(q)
+                                && !self.reach[e].contains(q)
+                                && self.both_arrive(self.graph.root, p, q, i, kinds).is_some()
+                        })
+                })
+            }
+        })
     }
 
     /// Whether a path starting at `from` arrives at `i` through a link from
@@ -1237,22 +1206,19 @@ impl<'g> Flow<'g> {
     /// Each link is placed by which of `d`'s arms lead to it. Then:
     /// - after a fork, a path may arrive through every link, and they are
     ///   merged;
-    /// - after a multibranch, any set of arms may run: each arm alone, and all
-    ///   of them together, must give the key (with no arm, `i` doesn't run);
+    /// - after a multibranch, any set of arms may run: each arm alone must
+    ///   give the key (with no arm, `i` doesn't run);
     /// - after a branch, one arm runs: the links each arm leads to are merged,
-    ///   and a key must be there whichever arm runs.
+    ///   and a key must be there whichever arm runs;
+    /// - a partial join may continue on any one path: each link must bring it.
     ///
-    /// Merging, per key: if no link may bring a change to it (no node between
-    /// `d` and the link writes or removes it), the key is as before `d`.
-    /// Otherwise a changed value is taken, and it must have the key: a link
-    /// that may lack it is fine only if nothing on the way can remove it, so
-    /// that lacking it means unchanged. Under "drop", changes that aren't all
-    /// the one same value conflict and lose it ([`Flow::funnelled`]). And if
-    /// no changed value arrives, the key is as before `d`; so unless it was
-    /// there, whenever a path without it arrives, one with it must be sure to
-    /// arrive too, from a node that has then surely run. (A path can stop on
-    /// the way, at a multibranch that chooses no arm or a branch arm leading
-    /// elsewhere.)
+    /// Merging, per key, relies on the written-once check: an available key
+    /// was engraved, and nothing that reaches the join with it can change or
+    /// remove it, or bring another value to merge. So a key there before `d`
+    /// stays. Otherwise a path that arrives without it brings no change to
+    /// it; whenever one does, a path with it must be sure to arrive too, from
+    /// a node that has then surely run. (A path can stop on the way, at a
+    /// multibranch that chooses no arm or a branch arm leading elsewhere.)
     fn meet(
         &self,
         d: usize,
@@ -1286,23 +1252,8 @@ impl<'g> Flow<'g> {
             }
             acc
         };
-        // Per link: the keys there at its end, and the nodes between `d` and it.
+        // Per link: the keys there at its end.
         let ends: Vec<&FixedBitSet> = links.iter().map(|&(_, p)| &available_out[p]).collect();
-        let regions: Vec<FixedBitSet> = links
-            .iter()
-            .map(|(arms, p)| {
-                let mut region = FixedBitSet::with_capacity(nodes);
-                for &c in arms.iter().filter(|&&c| c != i) {
-                    region.union_with(&self.reach[c]);
-                }
-                region.intersect_with(&self.reached_from[*p]);
-                region.set(d, false);
-                region
-            })
-            .collect();
-        let in_region = |g: usize, per_node: &[FixedBitSet], key: usize| -> Vec<usize> {
-            regions[g].ones().filter(|&node| per_node.get(node).is_some_and(|t| t.contains(key))).collect()
-        };
         // The nodes that have surely run when a path arrives through a link:
         // those dominating it, after `d`.
         let ran = |g: usize| -> Vec<usize> {
@@ -1320,42 +1271,27 @@ impl<'g> Flow<'g> {
         // `started`: the node known to have run at the start, `d` itself after
         // a fork or the chosen arm after a branch; `None` when it isn't known
         // which ran.
-        let merge = |members: &[usize], started: Option<usize>| {
+        // A key there before `d` stays: the written-once check leaves nothing
+        // after it that could change it. Otherwise a path that arrives
+        // without it brings no change, so whenever one does, a path with it
+        // must be sure to arrive too, from a node that has then surely run.
+        // `started` is the node known to have run at the start: `d` itself
+        // after a fork, or the chosen arm after a branch.
+        let merge = |members: &[usize], started: usize| {
             let mut out = FixedBitSet::with_capacity(keys);
             for key in 0..keys {
-                let before = available_out[d].contains(key);
-                let changers: Vec<usize> =
-                    members.iter().copied().filter(|&g| !in_region(g, m.touches, key).is_empty()).collect();
-                if changers.is_empty() {
-                    out.set(key, before);
-                    continue;
-                }
-                // A node removing it, or under "drop" a conflict on the way.
-                let may_remove = |g: usize| {
-                    !in_region(g, m.removals, key).is_empty()
-                        || (m.drop && !self.funnelled(&in_region(g, m.touches, key), &[links[g].1]))
-                };
-                let changed_have_it = changers.iter().all(|&g| ends[g].contains(key) || !may_remove(g));
-                // Changed on one link only, or every changed value comes from
-                // the same node.
-                let sources: Vec<usize> = changers.iter().flat_map(|&g| in_region(g, m.touches, key)).collect();
-                let targets: Vec<usize> = changers.iter().map(|&g| links[g].1).collect();
-                let one_source = changers.len() == 1 || self.funnelled(&sources, &targets);
-                // If no changed value arrives, the key is as before `d`. So unless
-                // it was there, whenever a path without it arrives, one with it
-                // must be sure to arrive too, from some node that has run.
-                let brought = before || {
+                let brought = available_out[d].contains(key) || {
                     let with: Vec<usize> =
                         members.iter().filter(|&&g| ends[g].contains(key)).map(|&g| links[g].1).collect();
                     members.iter().all(|&g| {
                         ends[g].contains(key)
                             || ran(g)
                                 .into_iter()
-                                .chain(started.filter(|&x| x != i))
+                                .chain(Some(started).filter(|&x| x != i))
                                 .any(|x| self.sure_to_reach(x, i, &with, m.kind, &mut vec![None; nodes]))
                     })
                 };
-                out.set(key, changed_have_it && (!m.drop || one_source) && (started.is_none() || brought));
+                out.set(key, brought);
             }
             out
         };
@@ -1364,27 +1300,21 @@ impl<'g> Flow<'g> {
         for (arm, _) in &self.graph.children[d] {
             let members: Vec<usize> = all.iter().copied().filter(|&g| links[g].0.contains(arm)).collect();
             if !members.is_empty() {
-                per_arm.push(merge(&members, Some(*arm)));
+                per_arm.push(merge(&members, *arm));
             }
         }
-        // A partial join may continue on any set of the paths that arrive:
-        // alone, each must bring the key; together, as at any join, they
-        // mustn't conflict over it.
+        // A partial join may continue on any one of the paths that arrive:
+        // each must bring the key.
         if (m.partial)(i) {
-            let mut each: Vec<FixedBitSet> = ends.iter().map(|&e| e.clone()).collect();
-            each.push(merge(&all, None));
-            return intersect(each);
+            return intersect(ends.iter().map(|&e| e.clone()).collect());
         }
         match (m.kind)(d) {
             Some(NodeKind::Branch) => intersect(per_arm),
             // Any set of arms: each alone covers what must arrive, since an arm
-            // that ran on its own still runs among others; all together cover
-            // what can conflict. With none, `i` doesn't run.
-            Some(NodeKind::MultiBranch) => {
-                per_arm.push(merge(&all, None));
-                intersect(per_arm)
-            }
-            _ => merge(&all, Some(d)),
+            // that ran on its own still runs among others. With none, `i`
+            // doesn't run.
+            Some(NodeKind::MultiBranch) => intersect(per_arm),
+            _ => merge(&all, d),
         }
     }
 }
