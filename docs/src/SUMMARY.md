@@ -12,6 +12,7 @@
 - [Overview](core/overview.md)
 - [How a request runs](core/request-lifecycle.md)
 - [Plans](core/plans.md)
+  - [Plan checks by example](core/plan-checks.md)
 - [Modules](core/modules.md)
 - [The request map](core/request-map.md)
 - [Branching and forking](core/branching.md)

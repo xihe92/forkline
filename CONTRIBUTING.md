@@ -74,3 +74,28 @@ Code in the book is included from `docs/snippets` and the examples by anchor
 with the workspace. `docs/snippets/tests/reference.rs` fails when a config
 key or a metric is missing from the appendix: add a new one to the reference
 tables in `docs/src/appendix/`.
+
+The plan diagrams and the results on the "Plan checks by example" page are
+generated from `docs/snippets/plans.toml` and `docs/snippets/checks.toml`.
+`docs/snippets/tests/diagrams.rs` and `checks.rs` fail when they are out of
+date; `FORKLINE_UPDATE_GOLDEN=1` rewrites them, and the diff shows what
+changed.
+
+## Releasing
+
+Before tagging a release:
+
+1. The nightly run is green on the commit to release.
+2. The 24-hour soak passes, on the system allocator, on the same machine as
+   the last release's, so the numbers can be compared. GitHub stops a job
+   after 6 hours, so this one runs by hand:
+
+   ```sh
+   cargo build --release -p forkline-orders --bins
+   scripts/soak.sh 86400 5000 target/soak
+   ```
+
+   Compare `target/soak/summary.txt` with the last release's, and keep it
+   for the next one.
+3. `CHANGELOG.md` has the release's entry, and the version number follows
+   [Compatibility and support](docs/src/appendix/compatibility.md).

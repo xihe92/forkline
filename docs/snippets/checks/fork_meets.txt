@@ -1,0 +1,1 @@
+error: plan `fork_meets`, node `total`: has 2 incoming links, and the paths through `price` and `stock` can both arrive in one request (after fork `decode`), so it must be a join module, `Step` is a module

@@ -1,0 +1,2 @@
+accepted
+warning: plan `dead_end_arm`, node `route`: choosing `refuse` always fails the request: `refuse` can't reach the encode node, and every path to the reply passes this branch

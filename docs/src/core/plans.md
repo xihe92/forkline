@@ -77,7 +77,9 @@ sms   = { module = "Notify", config = { channel = "sms" }, rename = { receipt = 
 
 Forkline checks every plan when the server starts and on every reload, and
 reports every problem at once. A plan with any problem is rejected whole; on a
-reload, the running plans stay in place.
+reload, the running plans stay in place. [Plan checks by
+example](plan-checks.md) shows the rules about where paths meet and what a
+node can read, each on a small plan.
 
 Graph rules:
 
@@ -192,6 +194,7 @@ their health: see [The plan graph](../server/plan-graph.md).
 
 ## See also
 
+- [Plan checks by example](plan-checks.md): the checks, each on a small plan.
 - [Branching and forking](branching.md): forks, branches, joins.
 - [plans.toml reference](../appendix/plans-services-toml.md).
 - [Hot reload](../server/reload.md): changing plans on a running server.

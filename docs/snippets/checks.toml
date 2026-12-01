@@ -1,0 +1,310 @@
+# One small plan per plan check, for the book's "Plan checks by example"
+# page. tests/checks.rs loads each plan on its own with the modules in
+# src/checks.rs, and compares what the checks say, and each plan's
+# diagram, with the files the page includes.
+
+# Where paths meet ------------------------------------------------------
+
+# A branch runs one arm, so its arms can meet at an ordinary node.
+[plans.branch_meets]
+root = "decode"
+terminal = "error"
+time_budget_ms = 100
+links = [
+  "decode -> route",
+  "route -> standard : standard", "route -> express : express",
+  "standard -> eta", "express -> eta",
+  "eta -> encode",
+]
+[plans.branch_meets.nodes]
+decode   = { module = "Start" }
+route    = { module = "Pick" }
+standard = { module = "Step" }
+express  = { module = "Step" }
+eta      = { module = "Step" }
+encode   = { module = "Answer" }
+error    = { module = "Fail" }
+
+# A fork runs every path, so where they meet must be a join.
+[plans.fork_meets]
+root = "decode"
+terminal = "error"
+time_budget_ms = 100
+links = [
+  "decode -> price", "decode -> stock",
+  "price -> total", "stock -> total",
+  "total -> encode",
+]
+[plans.fork_meets.nodes]
+decode = { module = "Start" }
+price  = { module = "Step" }
+stock  = { module = "Step" }
+total  = { module = "Step" }
+encode = { module = "Answer" }
+error  = { module = "Fail" }
+
+# Branches inside a branch's arm: still one path at `eta` and at `tail`.
+[plans.nested_branches]
+root = "decode"
+terminal = "error"
+time_budget_ms = 100
+links = [
+  "decode -> route",
+  "route -> ship : ship", "route -> pickup : pickup",
+  "ship -> carrier : carrier", "ship -> courier : courier",
+  "carrier -> eta", "courier -> eta",
+  "eta -> tail", "pickup -> tail",
+  "tail -> encode",
+]
+[plans.nested_branches.nodes]
+decode  = { module = "Start" }
+route   = { module = "Pick" }
+ship    = { module = "Pick" }
+carrier = { module = "Step" }
+courier = { module = "Step" }
+pickup  = { module = "Step" }
+eta     = { module = "Step" }
+tail    = { module = "Step" }
+encode  = { module = "Answer" }
+error   = { module = "Fail" }
+
+# Reading a key -----------------------------------------------------------
+
+# A node that may remove a key leaves nothing to rely on.
+[plans.removed]
+root = "decode"
+terminal = "error"
+time_budget_ms = 100
+links = ["decode -> set", "set -> clear", "clear -> total", "total -> encode"]
+[plans.removed.nodes]
+decode = { module = "Start" }
+set    = { module = "WritePrice" }
+clear  = { module = "RemovePrice" }
+total  = { module = "ReadPrice" }
+encode = { module = "Answer" }
+error  = { module = "Fail" }
+
+# After a branch, the key must be there whichever arm runs.
+[plans.one_arm_writes]
+root = "decode"
+terminal = "error"
+time_budget_ms = 100
+links = [
+  "decode -> route",
+  "route -> standard : standard", "route -> express : express",
+  "standard -> total", "express -> total",
+  "total -> encode",
+]
+[plans.one_arm_writes.nodes]
+decode   = { module = "Start" }
+route    = { module = "Pick" }
+standard = { module = "WritePrice" }
+express  = { module = "Step" }
+total    = { module = "ReadPrice" }
+encode   = { module = "Answer" }
+error    = { module = "Fail" }
+
+# After a fork, a key written on one path counts...
+[plans.fork_writes]
+root = "decode"
+terminal = "error"
+time_budget_ms = 100
+links = [
+  "decode -> price", "decode -> stock",
+  "price -> merge", "stock -> merge",
+  "merge -> total", "total -> encode",
+]
+[plans.fork_writes.nodes]
+decode = { module = "Start" }
+price  = { module = "WritePrice" }
+stock  = { module = "Step" }
+merge  = { module = "Merge" }
+total  = { module = "ReadPrice" }
+encode = { module = "Answer" }
+error  = { module = "Fail" }
+
+# ...unless another path may remove it,
+[plans.fork_removes]
+root = "decode"
+terminal = "error"
+time_budget_ms = 100
+links = [
+  "decode -> price", "decode -> clear",
+  "price -> merge", "clear -> merge",
+  "merge -> total", "total -> encode",
+]
+[plans.fork_removes.nodes]
+decode = { module = "Start" }
+price  = { module = "WritePrice" }
+clear  = { module = "RemovePrice" }
+merge  = { module = "Merge" }
+total  = { module = "ReadPrice" }
+encode = { module = "Answer" }
+error  = { module = "Fail" }
+
+# ...or the path that writes it may stop before the join,
+[plans.writer_may_stop]
+root = "decode"
+terminal = "error"
+time_budget_ms = 100
+links = [
+  "decode -> price", "decode -> stock",
+  "price -> check",
+  "check -> merge : ok", "check -> audit : audit",
+  "stock -> merge",
+  "merge -> total", "total -> encode",
+]
+[plans.writer_may_stop.nodes]
+decode = { module = "Start" }
+price  = { module = "WritePrice" }
+check  = { module = "Pick" }
+audit  = { module = "Step" }
+stock  = { module = "Step" }
+merge  = { module = "Merge" }
+total  = { module = "ReadPrice" }
+encode = { module = "Answer" }
+error  = { module = "Fail" }
+
+# ...or, under on_conflict = "drop", two paths write it.
+[plans.two_writers_drop]
+root = "decode"
+terminal = "error"
+time_budget_ms = 100
+on_conflict = "drop"
+links = [
+  "decode -> list", "decode -> deal",
+  "list -> merge", "deal -> merge",
+  "merge -> total", "total -> encode",
+]
+[plans.two_writers_drop.nodes]
+decode = { module = "Start" }
+list   = { module = "WritePrice" }
+deal   = { module = "WritePrice" }
+merge  = { module = "Merge" }
+total  = { module = "ReadPrice" }
+encode = { module = "Answer" }
+error  = { module = "Fail" }
+
+# One write that reaches the join along two routes is one change.
+[plans.one_write_two_routes]
+root = "decode"
+terminal = "error"
+time_budget_ms = 100
+on_conflict = "drop"
+links = [
+  "decode -> price", "decode -> stock",
+  "price -> tax", "price -> fee",
+  "tax -> merge", "fee -> merge", "stock -> merge",
+  "merge -> total", "total -> encode",
+]
+[plans.one_write_two_routes.nodes]
+decode = { module = "Start" }
+price  = { module = "WritePrice" }
+tax    = { module = "Step" }
+fee    = { module = "Step" }
+stock  = { module = "Step" }
+merge  = { module = "Merge" }
+total  = { module = "ReadPrice" }
+encode = { module = "Answer" }
+error  = { module = "Fail" }
+
+# After a multibranch, the key must be there whichever arms run.
+[plans.multibranch]
+root = "decode"
+terminal = "error"
+time_budget_ms = 100
+links = [
+  "decode -> offers",
+  "offers -> coupon : coupon", "offers -> points : points",
+  "coupon -> merge", "points -> merge",
+  "merge -> total", "total -> encode",
+]
+[plans.multibranch.nodes]
+decode = { module = "Start" }
+offers = { module = "PickSome" }
+coupon = { module = "WritePrice" }
+points = { module = "Step" }
+merge  = { module = "Merge" }
+total  = { module = "ReadPrice" }
+encode = { module = "Answer" }
+error  = { module = "Fail" }
+
+# A partial join may continue without some paths.
+[plans.partial_join]
+root = "decode"
+terminal = "error"
+time_budget_ms = 100
+links = [
+  "decode -> price", "decode -> stock",
+  "price -> first", "stock -> first",
+  "first -> total", "total -> encode",
+]
+[plans.partial_join.nodes]
+decode = { module = "Start" }
+price  = { module = "WritePrice" }
+stock  = { module = "Step" }
+first  = { module = "FirstToArrive" }
+total  = { module = "ReadPrice" }
+encode = { module = "Answer" }
+error  = { module = "Fail" }
+
+# A join reads its own keys before the paths are merged.
+[plans.join_reads]
+root = "decode"
+terminal = "error"
+time_budget_ms = 100
+links = [
+  "decode -> price", "decode -> stock",
+  "price -> merge", "stock -> merge",
+  "merge -> encode",
+]
+[plans.join_reads.nodes]
+decode = { module = "Start" }
+price  = { module = "WritePrice" }
+stock  = { module = "Step" }
+merge  = { module = "MergeReadingPrice" }
+encode = { module = "Answer" }
+error  = { module = "Fail" }
+
+# Which arm ran matters past where the arms met: each choice is tried.
+[plans.each_choice]
+root = "decode"
+terminal = "error"
+time_budget_ms = 100
+links = [
+  "decode -> route", "decode -> first",
+  "route -> standard : standard", "route -> express : express",
+  "standard -> first", "express -> second",
+  "first -> second",
+  "second -> total", "total -> encode",
+]
+[plans.each_choice.nodes]
+decode   = { module = "Start" }
+route    = { module = "Pick" }
+standard = { module = "WritePrice" }
+express  = { module = "WritePrice" }
+first    = { module = "Merge" }
+second   = { module = "Merge" }
+total    = { module = "ReadPrice" }
+encode   = { module = "Answer" }
+error    = { module = "Fail" }
+
+# Warnings ----------------------------------------------------------------
+
+# Every path to the reply passes `route`, and its `refuse` arm can't reach it.
+[plans.dead_end_arm]
+root = "decode"
+terminal = "error"
+time_budget_ms = 100
+links = [
+  "decode -> route",
+  "route -> accept : accept", "route -> refuse : refuse",
+  "accept -> encode",
+]
+[plans.dead_end_arm.nodes]
+decode = { module = "Start" }
+route  = { module = "Pick" }
+accept = { module = "Step" }
+refuse = { module = "Step" }
+encode = { module = "Answer" }
+error  = { module = "Fail" }

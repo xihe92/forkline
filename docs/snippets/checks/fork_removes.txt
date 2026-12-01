@@ -1,0 +1,1 @@
+error: plan `fork_removes`, node `total`: reads `price`, but it is not written upstream on every path: the path through `clear` may not have it (declare it `opt` if it may be absent)
