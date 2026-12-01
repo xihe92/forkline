@@ -1,0 +1,1 @@
+error: plan `goes_round`, node `draft`: writes `price` before `settle` engraves it, and its value also goes round `settle` to meet the engraved one at `merge` (make every write of it `tentative`, or engrave it only once)

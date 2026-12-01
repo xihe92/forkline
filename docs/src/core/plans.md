@@ -111,20 +111,26 @@ Data rules:
 
 - a key has the same type everywhere in the plan;
 - `rename` names keys the module has, and doesn't map two keys to one;
-- every `in` key a node reads is there in every request that gets to the
-  node, whatever its branches and multibranches choose. A node that may
-  remove a key leaves nothing to rely on. Where links meet, the check follows
+- an engraved key is written once: no write of it, of any kind, comes after
+  the engraving, or runs in the same request and meets it at a join. Writes
+  on different arms of one branch, on paths that never meet, and before the
+  engraving (unless their value goes round it to a join) are fine. Where the
+  quick rules can't tell, because the same branch choice keeps two writes
+  apart, each combination of choices around them is tried, as for reads
+  below;
+- every key a node needs (`read key: T`) is there in every request that gets
+  to the node, whatever its branches and multibranches choose. Only an
+  engraving makes a key sure to be there. Where links meet, the check follows
   the [merge rules](request-map.md#values-at-a-fork): at a join after a fork,
-  a key written on any path counts, provided no path may remove it, a path
-  that brings it is sure to arrive, and under `on_conflict = "drop"` no two
-  paths may change it through different nodes; after a branch, it must be
-  there whichever arm runs; after a multibranch, whichever set of arms runs
-  (with no arm, the join doesn't run). After a `PartialJoin`, a key must be on
-  every incoming link. At a node that isn't
-  a join, only one path arrives, so the key must be there on every link. A
-  join's own `in` keys are read before the merge, so they must be on every
-  incoming link and where the paths parted. The terminal is exempt: it can
-  run after a failure anywhere.
+  a key engraved on any path counts, provided a path that brings it is sure
+  to arrive; after a branch, it must be there whichever arm runs; after a
+  multibranch, whichever set of arms runs (with no arm, the join doesn't
+  run). After a `PartialJoin`, a key must be on every incoming link. At a
+  node that isn't a join, only one path arrives, so the key must be there on
+  every link. A join's own reads happen before the merge, so the key must be
+  on every incoming link and where the paths parted;
+- the terminal reads keys only as an `Option`: it can run after a failure
+  anywhere, so no key is sure to be there.
 
   These rules look at each node once, so where two links lack a key because
   of the same branch choice, they can't tell that the key always arrives. A
@@ -135,14 +141,11 @@ Data rules:
 
   ```text
   plan `quote`, node `total`: reads `price`, but when `route` picks `express`,
-  nothing on the way writes it (declare it `opt` if it may be absent)
+  nothing on the way writes it (read it as an `Option` if it may be absent)
   ```
 
   Past `choice_cases`, the read is rejected, and the message says the check
-  stopped there. Under `on_conflict = "drop"`, a few plans are still rejected
-  although the read always finds its key: the check counts two writes that
-  reach a join as a conflict when the same value always arrives. Declare
-  such a key `opt`.
+  stopped there.
 
 Warnings don't reject the plan; they are logged when it loads and printed by
 `check`, and flag shapes that are almost always mistakes:

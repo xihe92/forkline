@@ -1,1 +1,0 @@
-error: plan `two_writers_drop`, node `list`: writes `price`, which `deal` engraves; both can run in one request, and their paths meet at `merge` (make every write of it `tentative`, or engrave it only once)

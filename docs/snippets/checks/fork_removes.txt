@@ -1,1 +1,1 @@
-error: plan `fork_removes`, node `clear`: removes `price`, which `price` engraves; both can run in one request, and their paths meet at `merge` (make every write of it `tentative`, or engrave it only once)
+error: plan `fork_removes`, node `clear`: removes `price`, which `list` engraves; both can run in one request, and their paths meet at `merge` (make every write of it `tentative`, or engrave it only once)

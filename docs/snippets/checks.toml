@@ -70,7 +70,7 @@ error   = { module = "Fail" }
 
 # Reading a key -----------------------------------------------------------
 
-# A node that may remove a key leaves nothing to rely on.
+# Erasing it after its engraving.
 [plans.removed]
 root = "decode"
 terminal = "error"
@@ -123,26 +123,26 @@ total  = { module = "ReadPrice" }
 encode = { module = "Answer" }
 error  = { module = "Fail" }
 
-# ...unless another path may remove it,
+# A path that erases it while another engraves it, and they meet.
 [plans.fork_removes]
 root = "decode"
 terminal = "error"
 time_budget_ms = 100
 links = [
-  "decode -> price", "decode -> clear",
-  "price -> merge", "clear -> merge",
+  "decode -> list", "decode -> clear",
+  "list -> merge", "clear -> merge",
   "merge -> total", "total -> encode",
 ]
 [plans.fork_removes.nodes]
 decode = { module = "Start" }
-price  = { module = "WritePrice" }
+list   = { module = "WritePrice" }
 clear  = { module = "RemovePrice" }
 merge  = { module = "Merge" }
 total  = { module = "ReadPrice" }
 encode = { module = "Answer" }
 error  = { module = "Fail" }
 
-# ...or the path that writes it may stop before the join,
+# ...unless the path that writes it may stop before the join.
 [plans.writer_may_stop]
 root = "decode"
 terminal = "error"
@@ -165,18 +165,17 @@ total  = { module = "ReadPrice" }
 encode = { module = "Answer" }
 error  = { module = "Fail" }
 
-# ...or, under on_conflict = "drop", two paths write it.
-[plans.two_writers_drop]
+# Two paths that both engrave it, and meet.
+[plans.two_engravings]
 root = "decode"
 terminal = "error"
 time_budget_ms = 100
-on_conflict = "drop"
 links = [
   "decode -> list", "decode -> deal",
   "list -> merge", "deal -> merge",
   "merge -> total", "total -> encode",
 ]
-[plans.two_writers_drop.nodes]
+[plans.two_engravings.nodes]
 decode = { module = "Start" }
 list   = { module = "WritePrice" }
 deal   = { module = "WritePrice" }
@@ -185,12 +184,11 @@ total  = { module = "ReadPrice" }
 encode = { module = "Answer" }
 error  = { module = "Fail" }
 
-# One write that reaches the join along two routes is one change.
+# One engraving that reaches the join along two routes is one write.
 [plans.one_write_two_routes]
 root = "decode"
 terminal = "error"
 time_budget_ms = 100
-on_conflict = "drop"
 links = [
   "decode -> price", "decode -> stock",
   "price -> tax", "price -> fee",
@@ -306,5 +304,63 @@ decode = { module = "Start" }
 route  = { module = "Pick" }
 accept = { module = "Step" }
 refuse = { module = "Step" }
+encode = { module = "Answer" }
+error  = { module = "Fail" }
+
+# Written once ------------------------------------------------------------
+
+# Written, erased and written again tentatively, then engraved.
+[plans.tentative_first]
+root = "decode"
+terminal = "error"
+time_budget_ms = 100
+links = [
+  "decode -> draft", "draft -> clear", "clear -> redraft", "redraft -> set",
+  "set -> total", "total -> encode",
+]
+[plans.tentative_first.nodes]
+decode  = { module = "Start" }
+draft   = { module = "DraftPrice" }
+clear   = { module = "RemovePrice" }
+redraft = { module = "DraftPrice" }
+set     = { module = "WritePrice" }
+total   = { module = "ReadPrice" }
+encode  = { module = "Answer" }
+error   = { module = "Fail" }
+
+# Fork paths write it tentatively; the join engraves it.
+[plans.join_settles]
+root = "decode"
+terminal = "error"
+time_budget_ms = 100
+links = [
+  "decode -> list", "decode -> deal",
+  "list -> settle", "deal -> settle",
+  "settle -> total", "total -> encode",
+]
+[plans.join_settles.nodes]
+decode = { module = "Start" }
+list   = { module = "DraftPrice" }
+deal   = { module = "DraftPrice" }
+settle = { module = "SettlePrice" }
+total  = { module = "ReadPrice" }
+encode = { module = "Answer" }
+error  = { module = "Fail" }
+
+# A tentative value that also goes round the engraving to a join.
+[plans.goes_round]
+root = "decode"
+terminal = "error"
+time_budget_ms = 100
+links = [
+  "decode -> draft", "decode -> settle", "draft -> settle",
+  "draft -> merge", "settle -> merge", "merge -> total", "total -> encode",
+]
+[plans.goes_round.nodes]
+decode = { module = "Start" }
+draft  = { module = "DraftPrice" }
+settle = { module = "SettlePrice" }
+merge  = { module = "Merge" }
+total  = { module = "ReadPrice" }
 encode = { module = "Answer" }
 error  = { module = "Fail" }

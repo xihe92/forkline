@@ -3,9 +3,9 @@
 [Plans](plans.md#what-is-checked-when-a-plan-loads) lists every check a plan
 must pass when it loads. Most are simple: a link names a node that doesn't
 exist, a module isn't registered. This page shows the others: where paths
-can meet, and what a node can rely on reading. Each is shown with a small
-plan, drawn the way `graph` draws it, and what the checks report when it
-loads.
+can meet, how often a key can be engraved, and what a node can rely on
+reading. Each is shown with a small plan, drawn the way `graph` draws it,
+and what the checks report when it loads.
 
 The plans are in `docs/snippets/checks.toml`. A test loads each one and
 fails if the result or the drawing on this page is out of date.
@@ -17,20 +17,23 @@ Each box shows the node's name and, under it, its module:
 | --- | --- | --- |
 | `Start` | decode | nothing |
 | `Step` | module | nothing |
-| `WritePrice` | module | `out price` |
-| `RemovePrice` | module | `unset price` |
-| `ReadPrice` | module | `in price` |
+| `WritePrice` | module | `engraved price` |
+| `DraftPrice` | module | `tentative price` |
+| `RemovePrice` | module | `erased price` |
+| `ReadPrice` | module | `read price: i64` (needs it) |
 | `Pick` | branch | nothing |
 | `PickSome` | multibranch | nothing |
 | `Merge` | join | nothing |
 | `FirstToArrive` | partial join | nothing |
-| `MergeReadingPrice` | join | `in price` |
+| `MergeReadingPrice` | join | `read price: i64` (needs it) |
+| `SettlePrice` | join | `engraved price` |
 | `Answer` | encode | nothing |
 | `Fail` | terminal | nothing |
 
 > **If you know Spring:** these checks are like the compiler's "variable
-> might not have been initialized" error, applied to every route a request
-> can take through the plan. They run at startup, before any request.
+> might not have been initialized" and "cannot assign a value to final
+> variable" errors, applied to every route a request can take through the
+> plan. They run at startup, before any request.
 
 ## Where paths meet
 
@@ -69,26 +72,93 @@ Both paths run, so both reach `total`, and only a join can merge them.
 `eta` and `pickup` come through different arms of `route`, so one path
 reaches `tail`.
 
-## Reading a key
+## Engraving a key once
 
-A key a node declares `in` must be in the map whenever the node runs,
-whatever its branches and multibranches choose. A key declared `opt` may be
-absent, and isn't checked.
+An engraved key is written once. No node may write or erase it after the
+engraving, or write it on a path that runs alongside the engraving and meets
+it at a join. Before the engraving, the key may be written, changed and
+erased tentatively, as often as needed.
 
-### A node that may remove the key
+### Erasing it after the engraving
 
-![The removed plan: set writes price, clear may remove it, total reads it](../images/checks/removed.svg)
+![The removed plan: set engraves price, clear erases it, total reads it](../images/checks/removed.svg)
 
 ```text
 {{#include ../../snippets/checks/removed.txt}}
 ```
 
-`unset` means the node may remove the key, so nothing after it can rely on
-it.
+### Two paths that both write it, and meet
+
+![The two_engravings plan: decode forks into list and deal, which both engrave price; they meet at merge, then total reads price](../images/checks/two_engravings.svg)
+
+```text
+{{#include ../../snippets/checks/two_engravings.txt}}
+```
+
+The two values would meet at `merge`, and only one could stay. Erasing it
+on one path is no different:
+
+![The fork_removes plan: decode forks into list, which engraves price, and clear, which erases it; they meet at merge, then total reads price](../images/checks/fork_removes.svg)
+
+```text
+{{#include ../../snippets/checks/fork_removes.txt}}
+```
+
+### One engraving that reaches the join along two routes
+
+![The one_write_two_routes plan: decode forks into price and stock; price engraves price and forks into tax and fee; tax, fee and stock meet at merge; total reads price](../images/checks/one_write_two_routes.svg)
+
+```text
+{{#include ../../snippets/checks/one_write_two_routes.txt}}
+```
+
+`tax` and `fee` carry the value `price` engraved. It is one write.
+
+### Tentative writes before the engraving
+
+![The tentative_first plan: draft writes price tentatively, clear erases it, redraft writes it again, set engraves it, total reads it](../images/checks/tentative_first.svg)
+
+```text
+{{#include ../../snippets/checks/tentative_first.txt}}
+```
+
+Until `set` engraves it, nothing can rely on `price`. After, everything can.
+
+### A join that settles what its paths wrote
+
+![The join_settles plan: decode forks into list and deal, which write price tentatively; they meet at settle, a join that engraves price; total reads it](../images/checks/join_settles.svg)
+
+```text
+{{#include ../../snippets/checks/join_settles.txt}}
+```
+
+Both paths write `price` tentatively, so they may. The join engraves the
+value it settles on, and a key the join writes keeps the join's value. After
+`settle`, `price` is there for good.
+
+### A value that goes round the engraving
+
+![The goes_round plan: decode forks into draft and settle; draft writes price tentatively and links both to settle, which engraves it, and to merge; settle links to merge; total reads price](../images/checks/goes_round.svg)
+
+```text
+{{#include ../../snippets/checks/goes_round.txt}}
+```
+
+`draft` writes before `settle` engraves, which alone would be fine. But
+`draft`'s value also goes straight to `merge`, where it meets the engraved
+one, and only one could stay. A value written before the paths part, at or
+before the join's owner, is no change where they meet, and is fine.
+
+## Reading a key
+
+A key a node needs (`read price: i64`) must be in the map whenever the node
+runs, whatever its branches and multibranches choose. Only an engraving
+makes a key sure to be there. A key read as an `Option` may be absent, and
+isn't checked.
 
 ### After a branch, whichever arm runs
 
-![The one_arm_writes plan: route picks standard, which writes price, or express, which doesn't; both link to total, which reads price](../images/checks/one_arm_writes.svg)
+![The one_arm_writes plan: route picks standard, which engraves price, or express, which doesn't; both link to total, which reads price](../images/checks/one_arm_writes.svg)
 
 ```text
 {{#include ../../snippets/checks/one_arm_writes.txt}}
@@ -96,29 +166,18 @@ it.
 
 The message names the choice that leaves the key missing.
 
-### After a fork, one path writing the key is enough
+### After a fork, one path engraving the key is enough
 
-![The fork_writes plan: decode forks into price, which writes price, and stock; they meet at merge, then total reads price](../images/checks/fork_writes.svg)
+![The fork_writes plan: decode forks into price, which engraves price, and stock; they meet at merge, then total reads price](../images/checks/fork_writes.svg)
 
 ```text
 {{#include ../../snippets/checks/fork_writes.txt}}
 ```
 
-Every path runs, and the join keeps a value any path changed, so `total`
-finds `price`. The next three plans change one thing each, and are
-rejected.
+Every path runs, and the join keeps the value a path engraved, so `total`
+finds `price`.
 
-### Unless another path may remove it
-
-![The fork_removes plan: decode forks into price, which writes price, and clear, which may remove it; they meet at merge, then total reads price](../images/checks/fork_removes.svg)
-
-```text
-{{#include ../../snippets/checks/fork_removes.txt}}
-```
-
-A removal is a change too, and the join may keep it.
-
-### Unless the path that writes it may stop first
+### Unless the path that engraves it may stop first
 
 ![The writer_may_stop plan: decode forks into price and stock; after price, the branch check picks ok, which leads to merge, or audit, which ends; stock leads to merge; total reads price](../images/checks/writer_may_stop.svg)
 
@@ -126,35 +185,12 @@ A removal is a change too, and the join may keep it.
 {{#include ../../snippets/checks/writer_may_stop.txt}}
 ```
 
-When `check` picks `audit`, the path that wrote `price` never reaches
+When `check` picks `audit`, the path that engraved `price` never reaches
 `merge`, and `merge` continues with `stock`'s path alone.
-
-### Unless two paths write it, under `on_conflict = "drop"`
-
-![The two_writers_drop plan: decode forks into list and deal, which both write price; they meet at merge, then total reads price](../images/checks/two_writers_drop.svg)
-
-```text
-{{#include ../../snippets/checks/two_writers_drop.txt}}
-```
-
-When two paths change a key, the join removes it under `"drop"`. Under the
-default `"error"` the same plan is accepted: the conflict fails the request,
-so `total` never runs without `price`.
-
-### One write that reaches the join along two routes
-
-![The one_write_two_routes plan: decode forks into price and stock; price writes price and forks into tax and fee; tax, fee and stock meet at merge; total reads price](../images/checks/one_write_two_routes.svg)
-
-```text
-{{#include ../../snippets/checks/one_write_two_routes.txt}}
-```
-
-`tax` and `fee` carry the value `price` wrote. Both bring the same value, so
-it counts as one change, and even under `"drop"` it is no conflict.
 
 ### After a multibranch, whichever arms run
 
-![The multibranch plan: offers picks any of coupon, which writes price, and points, which doesn't; they meet at merge; total reads price](../images/checks/multibranch.svg)
+![The multibranch plan: offers picks any of coupon, which engraves price, and points, which doesn't; they meet at merge; total reads price](../images/checks/multibranch.svg)
 
 ```text
 {{#include ../../snippets/checks/multibranch.txt}}
@@ -166,7 +202,7 @@ needs nothing.
 
 ### After a partial join
 
-![The partial_join plan: decode forks into price, which writes price, and stock; they meet at first, a partial join; total reads price](../images/checks/partial_join.svg)
+![The partial_join plan: decode forks into price, which engraves price, and stock; they meet at first, a partial join; total reads price](../images/checks/partial_join.svg)
 
 ```text
 {{#include ../../snippets/checks/partial_join.txt}}
@@ -178,37 +214,40 @@ accepted, like `fork_writes`.
 
 ### A join's own reads
 
-![The join_reads plan: decode forks into price, which writes price, and stock; they meet at merge, which reads price](../images/checks/join_reads.svg)
+![The join_reads plan: decode forks into price, which engraves price, and stock; they meet at merge, which reads price](../images/checks/join_reads.svg)
 
 ```text
 {{#include ../../snippets/checks/join_reads.txt}}
 ```
 
 A join's `on_path` runs before the merge, once for each path, so a key it
-reads `in` must be on every incoming link and where the paths parted. Read
-it as `opt`, or in a node after the join.
+needs must be on every incoming link and where the paths parted. Read it as
+an `Option`, or in a node after the join.
 
 ### When the arm a branch chose matters later
 
-![The each_choice plan: decode forks into route and first; route picks standard, which writes price and leads to first, or express, which writes price and leads to second; first leads to second; total reads price](../images/checks/each_choice.svg)
+![The each_choice plan: decode forks into route and first; route picks standard, which engraves price and leads to first, or express, which engraves price and leads to second; first leads to second; total reads price](../images/checks/each_choice.svg)
 
 ```text
 {{#include ../../snippets/checks/each_choice.txt}}
 ```
 
-Looked at one node at a time, neither link into `second` is sure to bring
-`price`: `first` lacks it when `route` picks `express`, and `express` doesn't
-run when `route` picks `standard`. So the read at `total` is tried again
-with each choice of `route`:
+`standard` and `express` both engrave `price`, which is fine: they are arms
+of one branch, and only one runs. Looked at one node at a time, neither link
+into `second` is sure to bring `price`: `first` lacks it when `route` picks
+`express`, and `express` doesn't run when `route` picks `standard`. So the
+read at `total` is tried again with each choice of `route`:
 
-- `standard`: `first` merges `decode`'s path with `standard`'s, which wrote
-  `price`; `express` doesn't run, so `second` gets only `first`'s path.
+- `standard`: `first` merges `decode`'s path with `standard`'s, which
+  engraved `price`; `express` doesn't run, so `second` gets only `first`'s
+  path.
 - `express`: `first` gets only `decode`'s path; `second` merges it with
-  `express`'s, which wrote `price`.
+  `express`'s, which engraved `price`.
 
 `price` is there either way, so the plan is accepted. The check tries up to
 the plan's `choice_cases` combinations of choices (1,024 by default) and
-rejects the read past that.
+rejects the read past that. A write that looks able to meet an engraving is
+tried the same way before it is rejected.
 
 ## Warnings
 
@@ -223,14 +262,14 @@ printed by `check`.
 {{#include ../../snippets/checks/dead_end_arm.txt}}
 ```
 
-Every request for which `route` picks `refuse` fails with `no running path can reach the
-encode node`. To refuse a request, return an error from the branch module
-instead: the terminal node then answers it.
+Every request for which `route` picks `refuse` fails with `no running path
+can reach the encode node`. To refuse a request, return an error from the
+branch module instead: the terminal node then answers it.
 
 ## See also
 
 - [Plans](plans.md#what-is-checked-when-a-plan-loads): every check, listed.
+- [The request map](request-map.md): the access words, and the merge rules
+  these checks follow.
 - [Branching and forking](branching.md): forks, branches, multibranches and
   joins.
-- [The request map](request-map.md#values-at-a-fork): the merge rules these
-  checks follow.

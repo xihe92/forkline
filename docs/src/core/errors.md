@@ -15,7 +15,7 @@ plan answers HTTP, gRPC and TCP callers consistently.
 | Kind | Raised when | HTTP | gRPC | TCP |
 | --- | --- | --- | --- | --- |
 | `BadRequest` | A module returned `NodeError::bad_request` | 400 | `INVALID_ARGUMENT` | 1 |
-| `Module` | A module returned any other error, or returned without a key it declared `out` or `inout` | 500 | `INTERNAL` | 2 |
+| `Module` | A module returned any other error, or returned without a key it declared `engraved` | 500 | `INTERNAL` | 2 |
 | `Deadline` | The request's deadline passed | 504 | `DEADLINE_EXCEEDED` | 3 |
 | `Cancelled` | The request was cancelled before the work could run | 503 | `CANCELLED` | 2 |
 | `Panic` | A module panicked | 500 | `INTERNAL` | 2 |

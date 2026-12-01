@@ -16,6 +16,13 @@ forkline::interface! {
 }
 
 forkline::interface! {
+    /// May write `price`, and later nodes may change or erase it.
+    pub struct DraftsPrice {
+        tentative price: i64,
+    }
+}
+
+forkline::interface! {
     /// May remove `price`.
     pub struct RemovesPrice {
         erased price: i64,
@@ -49,6 +56,9 @@ pub struct Step;
 /// Writes `price`.
 #[derive(Debug)]
 pub struct WritePrice;
+/// Writes `price` tentatively.
+#[derive(Debug)]
+pub struct DraftPrice;
 /// May remove `price`.
 #[derive(Debug)]
 pub struct RemovePrice;
@@ -70,6 +80,9 @@ pub struct FirstToArrive;
 /// A join that reads `price`, which must be there, in `on_path`.
 #[derive(Debug)]
 pub struct MergeReadingPrice;
+/// A join that engraves `price` from what its paths bring.
+#[derive(Debug)]
+pub struct SettlePrice;
 /// The encode node.
 #[derive(Debug)]
 pub struct Answer;
@@ -81,6 +94,7 @@ no_config!(
     Start,
     Step,
     WritePrice,
+    DraftPrice,
     RemovePrice,
     ReadPrice,
     Pick,
@@ -88,6 +102,7 @@ no_config!(
     Merge,
     FirstToArrive,
     MergeReadingPrice,
+    SettlePrice,
     Answer,
     Fail
 );
@@ -109,6 +124,14 @@ impl Module for Step {
 impl Module for WritePrice {
     type Io<'a> = WritesPrice<'a>;
     async fn call(&self, _: &Ctx, mut io: WritesPrice<'_>) -> Result<(), NodeError> {
+        io.set_price(1);
+        Ok(())
+    }
+}
+
+impl Module for DraftPrice {
+    type Io<'a> = DraftsPrice<'a>;
+    async fn call(&self, _: &Ctx, mut io: DraftsPrice<'_>) -> Result<(), NodeError> {
         io.set_price(1);
         Ok(())
     }
@@ -164,6 +187,14 @@ impl Join for MergeReadingPrice {
     }
 }
 
+impl Join for SettlePrice {
+    type Io<'a> = WritesPrice<'a>;
+    fn on_path(&self, _: &Ctx, _: &WritesPrice<'_>, mut merged: WritesPrice<'_>) -> Result<(), NodeError> {
+        merged.set_price(1);
+        Ok(())
+    }
+}
+
 impl Encode for Answer {
     type Io<'a> = Empty<'a>;
     fn encode(&self, _: &Ctx, _: Empty<'_>) -> Result<Reply, NodeError> {
@@ -184,6 +215,7 @@ pub fn registry() -> Result<Registry, RegistryError> {
         .decode::<Start>("Start")
         .module::<Step>("Step")
         .module::<WritePrice>("WritePrice")
+        .module::<DraftPrice>("DraftPrice")
         .module::<RemovePrice>("RemovePrice")
         .module::<ReadPrice>("ReadPrice")
         .branch::<Pick>("Pick")
@@ -191,6 +223,7 @@ pub fn registry() -> Result<Registry, RegistryError> {
         .join::<Merge>("Merge")
         .partial_join::<FirstToArrive>("FirstToArrive")
         .join::<MergeReadingPrice>("MergeReadingPrice")
+        .join::<SettlePrice>("SettlePrice")
         .encode::<Answer>("Answer")
         .terminal::<Fail>("Fail")
         .build()

@@ -13,44 +13,56 @@ before it serves a request.
 
 ## Declaring a contract
 
-`interface!` declares the keys a module reads and writes, with their types:
+`interface!` declares the keys a module touches, with their types:
 
 ```rust
 forkline::interface! {
-    pub struct ReceiptsIo {
-        optunset receipt: String,
-        inout    receipts: Vec<String>,
+    pub struct QuoteIo {
+        read      order:    Order,
+        read      coupon:   Option<Coupon>,
+        engraved  price:    u64,
+        tentative discount: u64,
+        erased    receipt:  String,
     }
 }
 ```
 
-It generates the struct `ReceiptsIo<'a>`, a view of the map with one method
-per thing the module may do with a key. Each key's access word says two
-things: what the module may do with the key, and whether the key is there
-before and after the module runs. The plan checks use the second part to make
-sure no node reads a key that might be missing.
+It generates the struct `QuoteIo<'a>`, a view of the map with methods for
+each key. Each line is a word, the key's name and its type. The word says
+what the module does with the key, and what the nodes after it can rely on:
 
-| Word | The module may | Before it runs, the key | After it runs, the key |
-| --- | --- | --- | --- |
-| `in` | read it | must be there | is unchanged |
-| `opt` | read it | may be missing | is unchanged |
-| `out` | set it | may be missing | is there |
-| `inout` | read, set or change it | may be missing | is there |
-| `unset` | remove it | may be missing | may be missing |
-| `optunset` | read or remove it | may be missing | may be missing |
-| `outunset` | set or remove it | may be missing | may be missing |
-| `inoutunset` | read, set, change or remove it | may be missing | may be missing |
+| Word | The module | After it runs, the key |
+| --- | --- | --- |
+| `read` | reads it | is unchanged |
+| `engraved` | writes it, every time | is there, and nothing changes or removes it again |
+| `tentative` | may set or change it, or leave it alone | may or may not be there |
+| `erased` | removes it, and may read it first | is gone |
 
-"Must be there" is checked when the plan loads. If a path can reach the node
-without the key, the plan is rejected.
+A `read` of a plain type, `read order: Order`, needs the key: it must be
+there whenever the node runs. A `read` of an `Option`, `read coupon:
+Option<Coupon>`, takes the key if it is there. The key's type in the plan is
+the type inside the `Option`.
 
-"Is there" depends on the module's code, so it is checked when the module
-runs. If a module declares a key `out` or `inout` and returns without the
-key in the map, the node fails with a `Module` error, as if the module had
-returned one:
+Two rules are checked when the plan loads, and a plan that breaks either is
+rejected:
+
+- **A key a node needs is there** in every request that reaches the node,
+  whatever its branches choose. Only an engraving makes a key sure to be
+  there.
+- **An engraved key is written once.** No node may write or erase it after
+  the engraving, or write it on a path that runs alongside the engraving and
+  meets it at a join. Before the engraving, the key may be written, changed
+  and erased tentatively, any number of times.
+
+[Plan checks by example](plan-checks.md) shows both rules on small plans.
+
+Whether an engraved key is really written depends on the module's code, so
+it is checked when the module runs. If a module returns without a key it
+declares `engraved`, the node fails with a `Module` error, as if the module
+had returned one:
 
 ```text
-declares `out price` but returned without it (declare it `outunset` if it may not write it)
+declares `engraved price` but returned without it (declare it `tentative` if it may not write it)
 ```
 
 The request then fails like any other: see
@@ -58,31 +70,41 @@ The request then fails like any other: see
 
 To choose a word:
 
-- **Reading** a key: `in` if your module needs it, `opt` if it has something
-  to do when the key is missing. Prefer `in`: the plan check then proves the
-  key is there before the plan loads. A key your module can't work without,
-  declared `opt`, turns that load error into a failed request.
-- **Writing** a key: `out` if your module sets it every time. If it sets it
-  only sometimes, or sometimes removes it, use `outunset`: nodes after it
-  then read the key as `opt`.
-- **Updating** a key: `inout` if the key is there when your module is done,
-  `inoutunset` if your module may leave it missing.
-- **Reading, then removing** a key: `optunset`. A join uses it to fold each
-  path's value into another key and drop the original (see
+- **Reading** a key: `read key: T` if your module needs it, `read key:
+  Option<T>` if it has something to do when the key is missing. Prefer the
+  plain type: the plan check then proves the key is there before the plan
+  loads. A key your module can't work without, read as an `Option`, turns
+  that load error into a failed request.
+- **Writing** a key: `engraved` if your module writes it every time and no
+  node writes it again. `tentative` if it writes it only sometimes, or if
+  another node changes it later; the nodes after it then read the key as an
+  `Option`, until a node engraves it.
+- **Removing** a key: `erased`. A join uses it to fold each path's value
+  into another key and drop the original (see
   [Values at a fork](#values-at-a-fork)).
 
-The methods each word gives, for a key named `key`:
+A key has one word in a contract. A module that sets a key in some requests
+and removes it in others is two nodes, a `tentative` one and an `erased` one,
+on the arms of a branch; or it writes the key tentatively, as an `Option`.
 
-| The module may | Methods |
+The methods each word gives, for a key named `key` of type `T`:
+
+| Word | Methods |
 | --- | --- |
-| read | `key()`, returning `Option<&T>` |
-| set | `set_key(value)` |
-| change | `key_mut()`, returning `Option<&mut T>`; `key_or_default()`, the same after storing `T::default()` if the key is missing |
-| remove | `unset_key()` |
+| `read key: T` | `key()`, returning `&T` |
+| `read key: Option<T>` | `key()`, returning `Option<&T>` |
+| `engraved`, `tentative` | `key()`, returning `Option<&T>`; `set_key(value)`; `key_mut()`, returning `Option<&mut T>`; `key_or_default()`, the same after storing `T::default()` if the key is missing |
+| `erased` | `key()`, returning `Option<&T>`; `unset_key()` |
 
-Getters return `Option` even for `in` keys: the load-time check means a plan
-can't be built where an `in` key could be missing, but a module stays correct
-if it handles `None`.
+A key the module needs comes back as the value itself, with nothing to
+unwrap. The engine checks that every such key is in the map before it calls
+the module, so the getter never finds it missing. The terminal node can run
+after a failure anywhere, so it reads keys only as an `Option`; the plan
+checks reject a terminal that needs one.
+
+> **If you know Spring:** `read key: T` is a dependency injected through the
+> constructor, `read key: Option<T>` an `Optional<T>` one, `engraved` a
+> `final` field, and `tentative` a field that may still be `null`.
 
 Any type that is `Clone + Send + Sync + 'static` can be a value: a `String`, a
 number, `bytes::Bytes`, a `Vec`, or your own struct. Keep values plain data. A
@@ -100,14 +122,14 @@ whole object:
 {{#include ../../snippets/src/lib.rs:order}}
 ```
 
-Later nodes declare `in order: Order` and read `io.order()`, a reference to the
-stored value, not a copy.
+Later nodes declare `read order: Order` and read `io.order()`, a reference to
+the stored value, not a copy.
 
 Separate fields work better for values that drive routing or that different
 paths change: a branch can read one field, and two paths can change two
 different keys without a conflict. A whole object is less code, and is best
-treated as read-only input: each module writes what it produces to its own new
-key (`price_cents`, `receipts`) instead of changing the object.
+engraved once, as read-only input: each module then engraves what it produces
+to its own new key (`price_cents`, `receipts`) instead of changing the object.
 
 ## Keys in a plan
 
@@ -142,10 +164,13 @@ that change to an outer join, and it counts once. Two separate changes never
 look the same, even with equal contents, because a path that changes a shared
 value gets its own copy first.
 
+An engraved key never conflicts: the plan checks reject any write that could
+meet it. Conflicts happen only on keys written tentatively or erased.
+
 A conflict either drops the key (`on_conflict = "drop"`) or fails the request
 with a `merge_conflict` error (`on_conflict = "error"`, the default). Both are
 logged and counted in `forkline_merge_conflicts_total`. To combine values that
-several paths write, have the join module write the combined value and remove
+several paths write, have the join module engrave the combined value and erase
 the key the paths wrote, as `Receipts` does in
 [Branching and forking](branching.md#joins), or give each path its own key with
 `rename`.

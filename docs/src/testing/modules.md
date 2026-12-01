@@ -3,7 +3,8 @@
 `forkline-testkit` runs one module in a test, without a plan or a server. You
 give it inputs by key name, mock services if it needs them, and read its
 outputs by key name. It checks the inputs against the module's contract, so a
-test can't pass a key of the wrong type.
+test can't pass a key of the wrong type, or leave out a key the module needs
+(`read key: T`): as the engine, the harness never calls a module without one.
 
 > **If you know Spring:** this is the unit-test half of `WebTestClient`'s
 > `bindToController`: one handler, no server, mocked collaborators. For the

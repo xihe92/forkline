@@ -37,8 +37,8 @@ links = [
 ## Features
 
 - Plans with forks, branches, multibranches, joins, merge rules and subplans
-- Contracts (`interface!`) checked when a plan loads: types, and keys written
-  upstream on every path
+- Contracts (`interface!`) checked when a plan loads: types, keys a node needs
+  engraved upstream on every path, and engraved keys written only once
 - Deadlines, cancellation, panic isolation, detached paths
 - HTTP (HTTP/1.1 and h2c), gRPC (raw bytes, no generated code) and
   length-delimited TCP listeners

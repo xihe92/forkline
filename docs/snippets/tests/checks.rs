@@ -21,12 +21,15 @@ const EXAMPLES: &[(&str, bool)] = &[
     ("fork_writes", true),
     ("fork_removes", false),
     ("writer_may_stop", false),
-    ("two_writers_drop", false),
+    ("two_engravings", false),
     ("one_write_two_routes", true),
     ("multibranch", false),
     ("partial_join", false),
     ("join_reads", false),
     ("each_choice", true),
+    ("tentative_first", true),
+    ("join_settles", true),
+    ("goes_round", false),
     ("dead_end_arm", true),
 ];
 

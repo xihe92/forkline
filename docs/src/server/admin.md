@@ -90,8 +90,8 @@ plan graph draws it. Shortened:
     { "name": "standard", "module": "Delivery", "kind": "module", "spawn": false,
       "services": [], "pools": [],
       "contract": [
-        { "key": "order", "access": "in", "type": "Order", "type_path": "my_app::Order" },
-        { "key": "price_cents", "access": "out", "type": "u64", "type_path": "u64" } ] }
+        { "key": "order", "access": "read", "type": "Order", "type_path": "my_app::Order" },
+        { "key": "price_cents", "access": "engraved", "type": "u64", "type_path": "u64" } ] }
   ],
   "edges": [ { "from": "route", "to": "standard", "label": "standard" } ],
   "keys": [
@@ -102,7 +102,9 @@ plan graph draws it. Shortened:
 }
 ```
 
-- `contract` lists each key under its plan name with its access word; a key
+- `contract` lists each key under its plan name with its access word
+  (`read`, `read_optional` for `read key: Option<T>`, `engraved`, `tentative`
+  or `erased`); a key
   the plan renames also gives `module_key`, the module's own name for it.
 - `keys` is the lineage: for every key, which nodes write, remove and read it.
 - `services` and `pools` are the names the node resolved while it was built.

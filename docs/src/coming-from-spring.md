@@ -20,6 +20,8 @@ split into small modules that each do one step.
 | Return value, `HttpMessageWriter` | An `Encode` module | Builds the reply |
 | `@ExceptionHandler`, `WebExceptionHandler` | The `Terminal` module | Builds the reply when anything fails |
 | `ServerWebExchange` attributes | The request map | Typed keys, checked when the plan loads |
+| A required dependency, an `Optional` one | `read key: T`, `read key: Option<T>` | A key the node needs is proven there when the plan loads |
+| A `final` field | An `engraved` key | Written once; nothing writes it again |
 | Bean injection | `BuildContext::service`, `cx.pool` | Resolved by name when the plan loads |
 | `WebClient` with Resilience4j | A service in `services.toml` | Timeout, retries with a budget, limit, breaker |
 | `publishOn(Schedulers.boundedElastic())` | `cx.blocking`, or a named pool | Synchronous work off the worker threads |

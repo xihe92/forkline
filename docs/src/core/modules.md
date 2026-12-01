@@ -19,9 +19,9 @@ name, and plans refer to them by that name.
 
 Three parts:
 
-- `interface!` declares the module's contract: it reads `name` and writes
-  `greeting`, both `String`. It generates `GreetIo`, with a getter for each key
-  it reads and a setter for each key it writes. See
+- `interface!` declares the module's contract: it needs `name` and engraves
+  `greeting`, both `String`. It generates `GreetIo`, with a getter for `name`
+  that returns the value itself, and a setter for `greeting`. See
   [The request map](request-map.md).
 - `Build` constructs the module once, when a plan loads. `NoConfig` means the
   node takes no `config` table (and rejects one).

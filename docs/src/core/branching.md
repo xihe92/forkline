@@ -159,10 +159,11 @@ two views of the map:
   written into it. The paths' own values are not in it yet; the engine merges
   them after the last call, and the node after the join sees the result.
 
-So a key the join declares `in` must be in every path's map and in the map
-where the paths parted, which in practice means written before the fork; the
-plan checks report it otherwise. A join that combines what the paths bring
-reads each from `path`, as `opt`, and writes the result into `merged`.
+So a key the join needs (`read key: T`) must be in every path's map and in
+the map where the paths parted, which in practice means engraved before the
+fork; the plan checks report it otherwise. A join that combines what the paths
+bring reads each from `path`, as an `Option`, and writes the result into
+`merged`.
 
 A `Join` waits for every path that can arrive. A join that may continue
 sooner, on the first answer or the first few, implements `PartialJoin`
@@ -188,11 +189,13 @@ and back. `cloned()` copies each receipt into the list: the path's map still
 owns its own value. `Receipts` sorts the list because paths arrive in
 whatever order they finish.
 
-`receipt` is declared `optunset`: the join reads each path's receipt, then
+The arms write `receipt` tentatively: they can run together, so neither may
+engrave it. The join declares it `erased`: it reads each path's receipt, then
 removes the key from the result. Without the removal, the merge would see
 `receipt` changed on two paths, with two values, and report a conflict; with
 it, the join has changed `receipt` too, and a key the join changed keeps the
-join's value, here none.
+join's value, here none. The join engraves `receipts`: it is the only node
+that writes it, so the encoder can rely on it.
 The join continues when no running path can still reach it. A join that no
 path reaches doesn't run at all: when `channels` chooses nothing, `receipts`
 never runs and that path ends there, and `collect` merges `price`'s path

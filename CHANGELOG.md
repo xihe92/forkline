@@ -60,6 +60,59 @@ see "Before 1.0.0" for what remains.
   `ipnet`.
 - The `mimalloc` feature is removed; `jemalloc` (TiKV) remains.
 
+### Access words after rc.1 (**Breaking**)
+
+A contract now says what a node does to each key with four words, in place
+of eight:
+
+| Word | The module | After it runs, the key |
+| --- | --- | --- |
+| `read key: T` | reads it, and needs it | is unchanged |
+| `read key: Option<T>` | reads it if it is there | is unchanged |
+| `engraved` | writes it, every time | is there, and nothing writes it again |
+| `tentative` | may set or change it, or leave it alone | may or may not be there |
+| `erased` | removes it, and may read it first | is gone |
+
+- **Written once.** An engraved key is checked when the plan loads: no
+  write of it may come after the engraving, or run in the same request and
+  meet it at a join. Writes on different arms of one branch, on paths that
+  never meet, and before the engraving are fine, unless the earlier value
+  also goes round the engraving to a join. Where the quick rules can't tell,
+  each combination of branch choices around the two writes is tried, up to
+  `choice_cases`. The message names both writers and where they meet.
+- **A simpler data check.** Only an engraving makes a key sure to be there,
+  and nothing can change it after, so the data check no longer has rules for
+  removals, `on_conflict = "drop"` conflicts, or one write reaching a join
+  along two routes. Its rare over-strict rejections under `"drop"` are gone;
+  `on_conflict` now only decides what happens at run time when tentative or
+  erased keys conflict.
+- **Required reads return the value.** The getter of `read key: T` returns
+  `&T`, not `Option<&T>`. The engine checks a node's required keys before it
+  calls the module, in both of a join's views, and fails the node with an
+  `Internal` error naming the key if one is missing; the testkit does the
+  same and names the key (`TestError::Missing`). A terminal may only read
+  keys as an `Option`, since it can run after a failure anywhere; the plan
+  checks reject one that needs a key.
+- **Removal is its own word.** `tentative` has no `unset_` method; only
+  `erased` removes. A module that sets a key in some requests and removes it
+  in others becomes two nodes on the arms of a branch, or writes the key
+  tentatively as an `Option`.
+- The old words are a compile error that lists the new ones. To migrate:
+
+  | Old | New |
+  | --- | --- |
+  | `in key: T` | `read key: T`, and drop the `Option` handling around its getter |
+  | `opt key: T` | `read key: Option<T>` |
+  | `out key: T` | `engraved`, or `tentative` if another node writes the key later or alongside |
+  | `inout key: T` | `engraved` on the key's last writer, otherwise `tentative` |
+  | `unset`, `optunset` | `erased` |
+  | `outunset`, `inoutunset` | `tentative` if the node never removes the key; otherwise split it, as above |
+
+  The plan description (`/admin/plans/{name}`, `graph --format json`) names
+  the new words, with `read_optional` for `read key: Option<T>`. Plans and
+  their TOML files don't change.
+- `interface!` sees `Option<T>` in a type passed in by another macro.
+
 ### After rc.1
 - The admin listener runs on its own Tokio runtime, on `forkline-admin`
   threads (`[admin] worker_threads`, default 2), so admin work never holds
