@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 10be551d72b1d0088a4396faa812400dfd12f3ea0c52cfa49c57feb2da9f1dc0 # shrinks to g = Graph { kinds: [Decode, Step { ops: [], fail: true, delay_ms: 0, spawn: false }, Join(None), Encode, Step { ops: [], fail: false, delay_ms: 0, spawn: false }], parents: [[], [0], [0, 1], [0], [2]], drop: false }
+cc f744227b794fb4eff97310288566c1c236799db2b961fddc6253e6b781c93d49 # shrinks to g = Graph { kinds: [Decode, Step { ops: [], fail: false, delay_ms: 0, spawn: false, engrave: false }, Join(None), Join(None), Encode, Step { ops: [], fail: false, delay_ms: 0, spawn: false, engrave: false }], parents: [[], [0], [0, 1], [0, 1], [0], [3]], drop: false }

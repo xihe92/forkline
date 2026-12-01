@@ -14,8 +14,10 @@ pub struct ExecPlan {
     pub(crate) reach: Vec<FixedBitSet>,
     /// For each join, its owning divergence node (immediate dominator).
     pub(crate) owner: Vec<Option<NodeId>>,
-    /// The divergence nodes that own a join: only they save a base map.
-    pub(crate) owns_join: FixedBitSet,
+    /// For each divergence node, how many joins it owns. Only a node that
+    /// owns a join saves a base map, and each of its joins takes the base
+    /// when its first path arrives: the last one takes it away.
+    pub(crate) owned_joins: Vec<u32>,
     /// For each join, the nodes every route from which goes into it: a path
     /// there exists only to reach the join, so the join's `Done` cancels it.
     /// Empty for other nodes.
@@ -86,9 +88,9 @@ impl ExecPlan {
             }
         }
 
-        let mut owns_join = FixedBitSet::with_capacity(n);
-        for o in owner.iter().flatten() {
-            owns_join.insert(*o);
+        let mut owned_joins = vec![0_u32; n];
+        for &o in owner.iter().flatten() {
+            owned_joins[o] += 1;
         }
         let encode = compiled.nodes.iter().position(|node| node.kind() == NodeKind::Encode);
         let names: Vec<&str> = compiled.nodes.iter().map(|n| &*n.name).collect();
@@ -107,7 +109,7 @@ impl ExecPlan {
                     .collect()
             })
             .collect();
-        Self { compiled, reach, owner, owns_join, only_to, promised, encode, metrics, slow }
+        Self { compiled, reach, owner, owned_joins, only_to, promised, encode, metrics, slow }
     }
 
     /// Share an engine's slow-poll setting.

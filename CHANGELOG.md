@@ -136,6 +136,10 @@ of eight:
   first `key_mut()` changes the value in place instead of copying it: with a
   1 MB value, 8.2 µs per request against 28.6 µs with a join after the
   branch (`cargo bench -p forkline-engine --bench branch`).
+- A fork's base map is no longer held until the request ends. The last of the
+  fork's joins to get a path takes it instead of copying it, so a value
+  replaced or erased after the join is freed then. A fork with one join
+  also skips one copy of the map per request.
 - The load-time data check counts a key as written where links meet only if
   every request that gets there wrote it: after a fork, written on any path;
   after a branch, on every arm; after a multibranch, before it (it may choose

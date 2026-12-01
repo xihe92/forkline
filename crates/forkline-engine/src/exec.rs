@@ -249,7 +249,13 @@ fn count_error(plan: &ExecPlan, node: &str, kind: ErrorKind) {
 
 /// The map at a divergence point, which joins it owns merge against.
 struct Frame {
-    base: RequestMap,
+    /// The map as it was at the divergence. Each owned join copies it when
+    /// its first path arrives; the last one takes it, so that values later
+    /// replaced or erased aren't held until the request ends. `None` once
+    /// taken.
+    base: Option<RequestMap>,
+    /// Owned joins that haven't had a path yet.
+    waiting: u32,
     /// Slots written before the divergence, relative to the enclosing frame.
     prefix_dirty: FixedBitSet,
 }
@@ -367,7 +373,8 @@ impl Run {
             }
             return Ok(());
         }
-        if !self.plan.owns_join.contains(from) {
+        let waiting = self.plan.owned_joins.get(from).copied().unwrap_or(0);
+        if waiting == 0 {
             // No join merges these paths against a base, so none is saved: the
             // map is the only holder of its values, and a path changes them in
             // place. A branch hands its map to its one arm; paths that meet
@@ -389,7 +396,7 @@ impl Run {
         // The frame must exist before any child starts: a child that is a
         // join is delivered at once and merges against this base.
         if let Some(slot) = self.frames.get_mut(from) {
-            *slot = Some(Frame { base: base.clone(), prefix_dirty });
+            *slot = Some(Frame { base: Some(base.clone()), waiting, prefix_dirty });
         }
         for &child in &children {
             self.start_path(child, base.clone(), stack.clone(), None, spawn)?;
@@ -426,11 +433,17 @@ impl Run {
             return self.fail_at(join, ErrorKind::Internal, "path did not pass the join's owner".into(), map);
         }
         if !self.joins.contains_key(&join) {
-            let Some(Some(frame)) = self.frames.get(owner) else {
+            let base = match self.frames.get_mut(owner) {
+                Some(Some(frame)) => {
+                    frame.waiting = frame.waiting.saturating_sub(1);
+                    if frame.waiting == 0 { frame.base.take() } else { frame.base.clone() }
+                }
+                _ => None,
+            };
+            let Some(merged) = base else {
                 return self.fail_at(join, ErrorKind::Internal, "owner frame missing".into(), map);
             };
-            let state =
-                JoinState { merged: frame.base.clone(), stack: stack.clone(), arrivals: Vec::new(), fired: false };
+            let state = JoinState { merged, stack: stack.clone(), arrivals: Vec::new(), fired: false };
             self.joins.insert(join, state);
         }
         let NodeImpl::Join(module) = &node.imp else {
