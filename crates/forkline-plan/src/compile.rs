@@ -549,6 +549,9 @@ fn check_data_flow(
         kind: &kind,
     };
 
+    let kinds: Vec<Option<NodeKind>> = (0..n).map(kind).collect();
+    check_written_once(name, graph, &flow, &order, &kinds, &contract, &slots, keys, diags);
+
     let (seen, left) = data.available(graph, &flow, &kind);
     for &i in &order {
         if i == graph.terminal {
@@ -611,6 +614,77 @@ fn check_data_flow(
                 ),
             };
             diags.push(Diagnostic::node(name, &graph.names[i], message));
+        }
+    }
+}
+
+/// An engraved key is written once: no other write of it may come after
+/// the engraving, or run in the same request and meet it at a join. Writes
+/// on different arms of one branch never both run, and paths that never meet
+/// never merge, so those are fine; so are writes before the engraving.
+#[allow(clippy::too_many_arguments)]
+fn check_written_once<'s>(
+    name: &str,
+    graph: &PlanGraph,
+    flow: &Flow<'_>,
+    order: &[usize],
+    kinds: &[Option<NodeKind>],
+    contract: &dyn Fn(usize) -> &'static [KeySpec],
+    slots: &dyn Fn(usize) -> &'s [Slot],
+    keys: &KeyTable,
+    diags: &mut Vec<Diagnostic>,
+) {
+    // Each key's writers, in run order, with how they write it.
+    let mut writers: Vec<Vec<(usize, Access)>> = vec![Vec::new(); keys.len()];
+    for &i in order {
+        if i == graph.terminal {
+            continue;
+        }
+        for (spec, &slot) in contract(i).iter().zip(slots(i)) {
+            if spec.access.writes() {
+                writers[slot as usize].push((i, spec.access));
+            }
+        }
+    }
+    let at = |i: usize| order.iter().position(|&x| x == i).unwrap_or(usize::MAX);
+    for (slot, list) in writers.iter().enumerate() {
+        let key = keys.info(slot as Slot).map_or("?", |k| &*k.name);
+        let mut reported = std::collections::BTreeSet::new();
+        for &(e, access) in list {
+            if access != Access::Engraved {
+                continue;
+            }
+            for &(w, how) in list {
+                if w == e || flow.reach[w].contains(e) {
+                    continue; // the same node, or a write before the engraving
+                }
+                let verb = if how == Access::Erased { "removes" } else { "writes" };
+                let fix = "make every write of it `tentative`, or engrave it only once";
+                if flow.reach[e].contains(w) {
+                    if reported.insert((e.min(w), e.max(w))) {
+                        let message = format!("{verb} `{key}` after `{}` engraved it ({fix})", graph.names[e]);
+                        diags.push(Diagnostic::node(name, &graph.names[w], message));
+                    }
+                    continue;
+                }
+                // Neither comes after the other: a problem when both can run
+                // in one request and their paths meet, so their values merge.
+                let meets = order.iter().copied().find(|&x| flow.reach[e].contains(x) && flow.reach[w].contains(x));
+                let (Some(meets), Some(_)) = (meets, flow.both_arrive(graph.root, e, w, usize::MAX, kinds)) else {
+                    continue;
+                };
+                if reported.insert((e.min(w), e.max(w))) {
+                    // Reported at the other writer; between two engravings,
+                    // at the later one.
+                    let (at_node, engraver) = if how == Access::Engraved && at(w) < at(e) { (e, w) } else { (w, e) };
+                    let message = format!(
+                        "{verb} `{key}`, which `{}` engraves; both can run in one request, and their paths meet at \
+                         `{}` ({fix})",
+                        graph.names[engraver], graph.names[meets]
+                    );
+                    diags.push(Diagnostic::node(name, &graph.names[at_node], message));
+                }
+            }
         }
     }
 }

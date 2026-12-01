@@ -1,1 +1,2 @@
+error: plan `two_writers_drop`, node `list`: writes `price`, which `deal` engraves; both can run in one request, and their paths meet at `merge` (make every write of it `tentative`, or engrave it only once)
 error: plan `two_writers_drop`, node `total`: reads `price`, but it is not written upstream on every path: it may change on more than one path, and with on_conflict = "drop" a key that conflicts is removed (read it as an `Option` if it may be absent)

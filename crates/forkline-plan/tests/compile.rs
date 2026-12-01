@@ -199,6 +199,7 @@ fn registry() -> Registry {
         .multi_branch::<Both>("Both")
         .module::<Work>("Work")
         .module::<Number>("Number")
+        .module::<Noop>("Noop")
         .join::<J>("J")
         .encode::<Enc>("Enc")
         .terminal::<Err0>("Err")
@@ -393,8 +394,8 @@ fn branches_off_the_only_route_to_the_reply_are_not_warned_about() {
         .replace(
             WORK_NODE,
             &format!(
-                "{WORK_NODE}\npick = {{ module = \"Pick\" }}\nb = {{ module = \"Work\" }}\n\
-                 stop = {{ module = \"Work\" }}\nj = {{ module = \"J\" }}"
+                "{WORK_NODE}\npick = {{ module = \"Pick\" }}\nb = {{ module = \"Noop\" }}\n\
+                 stop = {{ module = \"Noop\" }}\nj = {{ module = \"J\" }}"
             ),
         );
     assert_eq!(warnings(&text), Vec::<String>::new());
@@ -430,8 +431,8 @@ fn a_branchs_arms_may_meet_at_an_ordinary_node() {
     let closed = plan_with(
         r#""decode -> pick", "pick -> f : x", "pick -> b : y", "f -> g", "f -> h", "g -> j", "h -> j",
             "j -> encode", "b -> encode""#,
-        "pick = { module = \"Pick\" }\nf = { module = \"Work\" }\ng = { module = \"Work\" }\n\
-         h = { module = \"Work\" }\nj = { module = \"J\" }\nb = { module = \"Work\" }",
+        "pick = { module = \"Pick\" }\nf = { module = \"Work\" }\ng = { module = \"Noop\" }\n\
+         h = { module = \"Noop\" }\nj = { module = \"J\" }\nb = { module = \"Work\" }",
     );
     assert_eq!(errors(&closed), Vec::<String>::new());
 }
@@ -517,6 +518,53 @@ impl Module for Fold {
     }
 }
 
+interface! {
+    #[forkline(crate = forkline_core)]
+    pub struct DraftIo {
+        tentative result_text: String,
+    }
+}
+
+/// Writes `result_text` tentatively: later nodes may change or erase it.
+struct Draft;
+impl Build for Draft {
+    type Config = NoConfig;
+    fn build(_: NoConfig) -> Result<Self, BuildError> {
+        Ok(Draft)
+    }
+}
+impl Module for Draft {
+    type Io<'a> = DraftIo<'a>;
+    async fn call(&self, _: &Ctx, mut io: DraftIo<'_>) -> Result<(), NodeError> {
+        io.set_result_text("draft".into());
+        Ok(())
+    }
+}
+
+interface! {
+    #[forkline(crate = forkline_core)]
+    pub struct SettleIo {
+        engraved result_text: String,
+    }
+}
+
+/// A join that engraves `result_text` from whatever its paths wrote.
+struct Settle;
+impl Build for Settle {
+    type Config = NoConfig;
+    fn build(_: NoConfig) -> Result<Self, BuildError> {
+        Ok(Settle)
+    }
+}
+impl Join for Settle {
+    type Io<'a> = SettleIo<'a>;
+    fn on_path(&self, _: &Ctx, path: &SettleIo<'_>, mut merged: SettleIo<'_>) -> Result<(), NodeError> {
+        let text = path.result_text().cloned().unwrap_or_default();
+        merged.set_result_text(text);
+        Ok(())
+    }
+}
+
 struct Clear;
 impl Build for Clear {
     type Config = NoConfig;
@@ -579,9 +627,11 @@ fn flow_registry() -> Registry {
         .module::<Fold>("Fold")
         .module::<Maybe>("Maybe")
         .module::<Noop>("Noop")
+        .module::<Draft>("Draft")
         .branch::<Pick>("Pick")
         .multi_branch::<Both>("Both")
         .join::<J>("J")
+        .join::<Settle>("Settle")
         .join::<JoinReads>("JoinReads")
         .partial_join::<First>("First")
         .encode::<Enc>("Enc")
@@ -651,16 +701,6 @@ fn reads_need_an_upstream_write() {
     assert!(flow_errors(r#""decode -> w", "w -> encode""#, r#"w = { module = "Work" }"#).is_empty());
 }
 
-#[test]
-fn an_unset_removes_a_key_from_what_is_available() {
-    let e = flow_errors(
-        r#""decode -> w", "w -> c", "c -> encode""#,
-        "w = { module = \"Work\" }\nc = { module = \"Clear\" }",
-    );
-    assert_eq!(e.len(), 1, "{e:?}");
-    assert!(e[0].contains("node `encode`: reads `result_text`"), "{e:?}");
-}
-
 interface! {
     #[forkline(crate = forkline_core)]
     pub struct MaybeIo {
@@ -714,19 +754,6 @@ impl Module for Maybe {
     }
 }
 
-#[test]
-fn a_key_that_may_be_removed_is_not_relied_on_downstream() {
-    // `m` may remove result_text, so `encode`, which needs it, is reported,
-    // even though `w` wrote it first.
-    let e = flow_errors(
-        r#""decode -> w", "w -> m", "m -> encode""#,
-        "w = { module = \"Work\" }\nm = { module = \"Maybe\" }",
-    );
-    assert_eq!(e.len(), 1, "{e:?}");
-    assert!(e[0].contains("node `encode`: reads `result_text`"), "{e:?}");
-    assert!(e[0].contains("`m` may remove it"), "{e:?}");
-}
-
 const ROUTE: &str = "route = { module = \"Pick\" }\nj = { module = \"J\" }\n";
 
 #[test]
@@ -760,28 +787,27 @@ fn after_a_fork_a_key_written_on_any_path_counts() {
 }
 
 #[test]
-fn after_a_multibranch_a_key_every_arm_writes_counts() {
-    // Both arms write result_text. With one arm chosen, `j` has it; with
-    // both, the two changes conflict and the request fails; with none, `j`
-    // never runs. So `encode` always has it.
+fn after_a_multibranch_a_key_must_be_engraved_before_it_or_on_every_arm_it_runs() {
     let links = r#""decode -> mb", "mb -> w : x", "mb -> v : y", "w -> j", "v -> j", "j -> encode""#;
+    // Both arms engraving it: they can both run, and meet at `j`.
     let nodes =
         "mb = { module = \"Both\" }\nw = { module = \"Work\" }\nv = { module = \"Work\" }\nj = { module = \"J\" }";
-    assert!(flow_errors(links, nodes).is_empty());
-    // Under "drop", both arms chosen lose it.
-    let e = flow_errors_on(links, nodes, "drop");
+    let e = flow_errors(links, nodes);
     assert_eq!(e.len(), 1, "{e:?}");
-    assert!(e[0].contains("with on_conflict = \"drop\" a key that conflicts is removed"), "{e:?}");
+    assert!(e[0].contains("node `w`: writes `result_text`, which `v` engraves"), "{e:?}");
     // An arm that doesn't write it: chosen alone, `j` doesn't have it.
     let e = flow_errors(links, &nodes.replace("v = { module = \"Work\" }", "v = { module = \"Noop\" }"));
     assert_eq!(e.len(), 1, "{e:?}");
     assert!(e[0].contains("when `mb` picks only `y`, nothing on the way writes it"), "{e:?}");
-    // Written before the multibranch: fine.
+    // Engraved before the multibranch: fine.
     let e = flow_errors(
         r#""decode -> w", "w -> mb", "mb -> a : x", "mb -> b : y", "a -> j", "b -> j", "j -> encode""#,
         "w = { module = \"Work\" }\nmb = { module = \"Both\" }\na = { module = \"Noop\" }\n\
          b = { module = \"Noop\" }\nj = { module = \"J\" }",
     );
+    assert!(e.is_empty(), "{e:?}");
+    // Written tentatively on both arms, then engraved by the join: fine.
+    let e = flow_errors(links, &nodes.replace("\"Work\"", "\"Draft\"").replace("\"J\"", "\"Settle\""));
     assert!(e.is_empty(), "{e:?}");
 }
 
@@ -827,34 +853,6 @@ fn reads_before_the_write_on_the_same_path_are_caught() {
 }
 
 #[test]
-fn a_join_takes_any_changed_value_so_a_removal_counts() {
-    // One fork path writes result_text, the other removes it: `j` may end
-    // up without it, so `encode`, which needs it, is reported.
-    let e = flow_errors(
-        r#""decode -> w", "decode -> r0", "w -> j", "r0 -> j", "j -> encode""#,
-        "w = { module = \"Work\" }\nr0 = { module = \"Clear\" }\nj = { module = \"J\" }",
-    );
-    assert_eq!(e.len(), 1, "{e:?}");
-    assert!(e[0].contains("the path through `r0` may not have it"), "{e:?}");
-}
-
-#[test]
-fn under_drop_two_paths_writing_a_key_may_lose_it() {
-    let links = r#""decode -> w", "decode -> v", "w -> j", "v -> j", "j -> encode""#;
-    let nodes = "w = { module = \"Work\" }\nv = { module = \"Work\" }\nj = { module = \"J\" }";
-    assert!(flow_errors(links, nodes).is_empty());
-    let e = flow_errors_on(links, nodes, "drop");
-    assert_eq!(e.len(), 1, "{e:?}");
-    // One write before the fork, seen by both paths, is one change: fine.
-    let e = flow_errors_on(
-        r#""decode -> w", "w -> a", "w -> b", "a -> j", "b -> j", "j -> encode""#,
-        "w = { module = \"Work\" }\na = { module = \"Noop\" }\nb = { module = \"Noop\" }\nj = { module = \"J\" }",
-        "drop",
-    );
-    assert!(e.is_empty(), "{e:?}");
-}
-
-#[test]
 fn one_write_reaching_a_join_on_two_links_is_one_change_even_under_drop() {
     // `w` writes result_text. Its path reaches `j2` directly and, if `mb`
     // chooses `x`, through `j1` too; `j1` otherwise holds the unchanged base.
@@ -867,34 +865,6 @@ fn one_write_reaching_a_join_on_two_links_is_one_change_even_under_drop() {
         "drop",
     );
     assert!(e.is_empty(), "{e:?}");
-}
-
-#[test]
-fn writes_passed_on_through_one_later_write_are_one_change_under_drop() {
-    // `y` then `x` write result_text; both of `j`'s links get `x`'s value (or,
-    // through `q`, the unchanged base), so nothing conflicts at `j`.
-    let e = flow_errors_on(
-        r#""decode -> y", "y -> x", "x -> p", "x -> q", "decode -> q", "p -> j", "q -> j", "j -> encode""#,
-        "y = { module = \"Work\" }\nx = { module = \"Work\" }\np = { module = \"Noop\" }\n\
-         q = { module = \"J\" }\nj = { module = \"J\" }",
-        "drop",
-    );
-    assert!(e.is_empty(), "{e:?}");
-}
-
-#[test]
-fn a_key_dropped_inside_a_fork_arm_is_a_change_the_outer_join_takes() {
-    // `w0` writes result_text before the fork. On one arm `w1` and `w2` both
-    // write it and `j1` drops it as a conflict; `j` takes that change.
-    let links = r#""decode -> w0", "w0 -> f", "w0 -> n", "f -> w1", "f -> w2", "w1 -> j1", "w2 -> j1", "j1 -> j",
-                   "n -> j", "j -> encode""#;
-    let nodes = "w0 = { module = \"Work\" }\nf = { module = \"Noop\" }\nn = { module = \"Noop\" }\n\
-                 w1 = { module = \"Work\" }\nw2 = { module = \"Work\" }\nj1 = { module = \"J\" }\nj = { module = \"J\" }";
-    let e = flow_errors_on(links, nodes, "drop");
-    assert_eq!(e.len(), 1, "{e:?}");
-    assert!(e[0].contains("node `encode`: reads `result_text`"), "{e:?}");
-    // Under "error" the conflict fails the request instead.
-    assert!(flow_errors(links, nodes).is_empty());
 }
 
 #[test]
@@ -928,9 +898,10 @@ fn after_a_partial_join_a_key_must_be_on_every_path() {
     assert!(
         flow_errors(links, "w = { module = \"Work\" }\nn = { module = \"Noop\" }\nj = { module = \"J\" }").is_empty()
     );
-    // Every path writes it: fine either way.
+    // Every path engraving it: rejected, since they meet at `j`.
     let e = flow_errors(links, "w = { module = \"Work\" }\nn = { module = \"Work\" }\nj = { module = \"First\" }");
-    assert!(e.is_empty(), "{e:?}");
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(e[0].contains("node `w`: writes `result_text`, which `n` engraves"), "{e:?}");
 }
 
 #[test]
@@ -946,25 +917,13 @@ fn a_fork_path_that_may_stop_before_the_join_does_not_bring_the_key() {
 }
 
 #[test]
-fn a_fork_path_that_may_remove_the_key_counts_even_when_another_writes_it() {
-    // `w` writes it before the fork; `c` removes it on one path; the join
-    // takes the changed value, the removal.
-    let e = flow_errors(
-        r#""decode -> w", "w -> c", "w -> n", "c -> j", "n -> j", "j -> encode""#,
-        "w = { module = \"Work\" }\nc = { module = \"Clear\" }\nn = { module = \"Noop\" }\nj = { module = \"J\" }",
-    );
-    assert_eq!(e.len(), 1, "{e:?}");
-    assert!(e[0].contains("the path through `c` may not have it"), "{e:?}");
-}
-
-#[test]
 fn branch_arms_nested_in_a_shared_arm_may_meet_at_an_ordinary_node() {
     // `outer` sends both `inner`'s arms into `n`, but `inner` takes one, so
     // only one path ever arrives: `n` needn't be a join.
     let e = flow_errors(
         r#""decode -> outer", "outer -> inner : x", "outer -> other : y", "inner -> w : x", "inner -> n : y",
            "w -> n", "n -> encode", "other -> encode""#,
-        "outer = { module = \"Pick\" }\ninner = { module = \"Pick\" }\nw = { module = \"Work\" }\n\
+        "outer = { module = \"Pick\" }\ninner = { module = \"Pick\" }\nw = { module = \"Noop\" }\n\
          n = { module = \"Work\" }\nother = { module = \"Work\" }",
     );
     assert!(e.is_empty(), "{e:?}");
@@ -1005,10 +964,6 @@ fn a_rejected_read_names_the_multibranch_arms_it_was_tried_with() {
         ["plan `p`, node `encode`: reads `result_text`, but when `mb` picks only `y`, nothing on the way writes it \
           (read it as an `Option` if it may be absent)"]
     );
-    // Under "drop", both arms writing it lose it when both are chosen.
-    let e = flow_errors_on(links, &nodes.replace("v = { module = \"Noop\" }", "v = { module = \"Work\" }"), "drop");
-    assert_eq!(e.len(), 1, "{e:?}");
-    assert!(e[0].contains("when `mb` picks `x` and `y`, it may change on more than one path"), "{e:?}");
 }
 
 #[test]
@@ -1067,25 +1022,6 @@ fn a_choice_that_cant_reach_the_read_is_not_named() {
     let e = flow_errors(&links, &nodes);
     assert_eq!(e.len(), 1, "{e:?}");
     assert!(e[0].contains("but when `route` picks `y`, the path through"), "{e:?}");
-}
-
-#[test]
-fn a_case_merges_at_a_joins_owner_in_the_whole_plan() {
-    // With `x`, `w` writes result_text and forks: one path goes straight to
-    // `j`, the other through `j1` and `v`, which writes it again. `j`'s owner
-    // is `route`, where the map has no result_text, so both values are
-    // changes and conflict; under "drop" the key is lost. (Merging at `w`,
-    // where the case's own paths part, would wrongly count `w`'s value as
-    // unchanged.)
-    let links = r#""decode -> route", "route -> w : x", "route -> j1 : y", "w -> j1", "w -> j", "j1 -> v", "v -> j",
-                   "j -> encode""#;
-    let nodes = "route = { module = \"Pick\" }\nw = { module = \"Work\" }\nj1 = { module = \"J\" }\n\
-                 v = { module = \"Work\" }\nj = { module = \"J\" }";
-    let e = flow_errors_on(links, nodes, "drop");
-    assert_eq!(e.len(), 1, "{e:?}");
-    assert!(e[0].contains("when `route` picks `x`, it may change on more than one path"), "{e:?}");
-    // Under "error", the conflict fails the request instead.
-    assert!(flow_errors(links, nodes).is_empty());
 }
 
 #[test]
@@ -1158,4 +1094,105 @@ fn labelled_links_belong_to_branches_and_branches_need_labels() {
 fn plans_files_that_cannot_be_read_name_the_path() {
     let err = PlansFile::load("/nonexistent/plans.toml").unwrap_err().to_string();
     assert!(err.contains("/nonexistent/plans.toml"), "{err}");
+}
+
+// ------------------------------------------------------------ written once
+
+#[test]
+fn no_write_may_follow_an_engraving() {
+    // Writing, erasing, or engraving again after `w` engraved it.
+    for (module, verb) in [("Work", "writes"), ("Draft", "writes"), ("Clear", "removes"), ("Fold", "removes")] {
+        let e = flow_errors(
+            r#""decode -> w", "w -> c", "c -> encode""#,
+            &format!("w = {{ module = \"Work\" }}\nc = {{ module = \"{module}\" }}"),
+        );
+        assert_eq!(
+            e[0],
+            format!(
+                "plan `p`, node `c`: {verb} `result_text` after `w` engraved it (make every write of it `tentative`, \
+                 or engrave it only once)"
+            ),
+            "{module}: {e:?}"
+        );
+    }
+    // Further on too, past a fork and its join.
+    let e = flow_errors(
+        r#""decode -> w", "w -> a", "w -> b", "a -> j", "b -> j", "j -> c", "c -> encode""#,
+        "w = { module = \"Work\" }\na = { module = \"Noop\" }\nb = { module = \"Noop\" }\nj = { module = \"J\" }\n\
+         c = { module = \"Clear\" }",
+    );
+    assert!(e[0].contains("node `c`: removes `result_text` after `w` engraved it"), "{e:?}");
+}
+
+#[test]
+fn writes_that_can_run_together_and_meet_are_rejected_when_one_engraves() {
+    // Two fork paths: engrave and remove, engrave twice, engrave and write
+    // tentatively. Each pair meets at `j`.
+    for other in ["Clear", "Work", "Draft"] {
+        let e = flow_errors(
+            r#""decode -> w", "decode -> v", "w -> j", "v -> j", "j -> encode""#,
+            &format!("w = {{ module = \"Work\" }}\nv = {{ module = \"{other}\" }}\nj = {{ module = \"J\" }}"),
+        );
+        // Reported at the other writer; between two engravings, at the
+        // later one in run order.
+        let (at, engraver, verb) = match other {
+            "Clear" => ("v", "w", "removes"),
+            "Work" => ("w", "v", "writes"),
+            _ => ("v", "w", "writes"),
+        };
+        assert_eq!(
+            e[0],
+            format!(
+                "plan `p`, node `{at}`: {verb} `result_text`, which `{engraver}` engraves; both can run in one \
+                 request, and their paths meet at `j` (make every write of it `tentative`, or engrave it only once)"
+            ),
+            "{other}: {e:?}"
+        );
+    }
+    // Through a branch inside one of the paths: still both can run.
+    let e = flow_errors(
+        r#""decode -> w", "decode -> pick", "pick -> v : x", "pick -> n : y", "w -> j", "v -> j", "n -> j",
+           "j -> encode""#,
+        "w = { module = \"Work\" }\npick = { module = \"Pick\" }\nv = { module = \"Work\" }\nn = { module = \"Noop\" }\n\
+         j = { module = \"J\" }",
+    );
+    assert!(e.iter().any(|m| m.contains("node `w`: writes `result_text`, which `v` engraves")), "{e:?}");
+}
+
+#[test]
+fn engravings_that_never_meet_in_one_request_are_fine() {
+    // Arms of one branch: one runs.
+    let e = flow_errors(
+        r#""decode -> pick", "pick -> a : x", "pick -> b : y", "a -> encode", "b -> encode""#,
+        "pick = { module = \"Pick\" }\na = { module = \"Work\" }\nb = { module = \"Work\" }",
+    );
+    assert!(e.is_empty(), "{e:?}");
+    // A detached path: its map never merges back.
+    let e = flow_errors(
+        r#""decode -> w", "decode -> v", "w -> encode""#,
+        "w = { module = \"Work\" }\nv = { module = \"Work\" }",
+    );
+    assert!(e.is_empty(), "{e:?}");
+}
+
+#[test]
+fn tentative_writes_and_erasures_may_come_before_the_engraving() {
+    // Written, erased, written again, then engraved: `encode` can rely on it.
+    let e = flow_errors(
+        r#""decode -> d", "d -> c", "c -> d2", "d2 -> w", "w -> encode""#,
+        "d = { module = \"Draft\" }\nc = { module = \"Clear\" }\nd2 = { module = \"Draft\" }\nw = { module = \"Work\" }",
+    );
+    assert!(e.is_empty(), "{e:?}");
+    // Without the engraving, nothing promises it.
+    let e = flow_errors(
+        r#""decode -> d", "d -> c", "c -> d2", "d2 -> encode""#,
+        "d = { module = \"Draft\" }\nc = { module = \"Clear\" }\nd2 = { module = \"Draft\" }",
+    );
+    assert!(e[0].contains("node `encode`: reads `result_text`"), "{e:?}");
+    // Fork paths writing it tentatively, settled by a join that engraves it.
+    let e = flow_errors(
+        r#""decode -> a", "decode -> b", "a -> j", "b -> j", "j -> encode""#,
+        "a = { module = \"Draft\" }\nb = { module = \"Draft\" }\nj = { module = \"Settle\" }",
+    );
+    assert!(e.is_empty(), "{e:?}");
 }

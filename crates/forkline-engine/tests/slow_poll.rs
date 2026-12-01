@@ -18,7 +18,7 @@ use serde::Deserialize;
 
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct BodyIo { engraved n: u64 }
+    pub struct BodyIo { tentative n: u64 }
 }
 interface! {
     #[forkline(crate = forkline_core)]

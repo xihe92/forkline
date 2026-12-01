@@ -1191,7 +1191,7 @@ impl Clone for Counted {
 
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct BigOut { engraved big: Counted, engraved k: i64 }
+    pub struct BigOut { tentative big: Counted, tentative k: i64 }
 }
 interface! {
     #[forkline(crate = forkline_core)]

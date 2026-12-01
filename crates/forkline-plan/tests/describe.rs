@@ -11,11 +11,11 @@ use forkline_plan::{DescribeOptions, PlansFile, compile_with, describe};
 
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct DecodeIo { engraved body: Bytes }
+    pub struct DecodeIo { tentative body: Bytes }
 }
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct PriceIo { read body: Bytes, engraved price: Vec<u64> }
+    pub struct PriceIo { read body: Option<Bytes>, engraved price: Vec<u64> }
 }
 interface! {
     #[forkline(crate = forkline_core)]

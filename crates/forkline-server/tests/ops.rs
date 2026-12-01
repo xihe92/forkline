@@ -514,9 +514,11 @@ async fn a_plan_too_large_to_draw_gets_its_description_only() {
         "]\n[plans.big.nodes]\ndecode = { module = \"BodyDecoder\" }\nencode = { module = \"ReplyEncoder\" }\n",
     );
     text.push_str("error = { module = \"ErrorReply\" }\n");
-    for i in 0..499 {
-        text.push_str(&format!("w{i} = {{ module = \"Work\", config = {{ suffix = \"\", delay_ms = 0 }} }}\n"));
+    // One node engraves the reply; the rest pass the request on.
+    for i in 0..498 {
+        text.push_str(&format!("w{i} = {{ module = \"Mark\", config = {{ name = \"big\", delay_ms = 0 }} }}\n"));
     }
+    text.push_str("w498 = { module = \"Work\", config = { suffix = \"\", delay_ms = 0 } }\n");
     let engine = Arc::new(Engine::new(registry(), &forkline_plan::PlansFile::from_toml_str(&text).unwrap()).unwrap());
     let s = start(
         "[[http]]\naddr = \"127.0.0.1:0\"\nroutes = { \"/b\" = \"big\" }\n[admin]\naddr = \"127.0.0.1:0\"\n",

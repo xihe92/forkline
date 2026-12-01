@@ -64,6 +64,14 @@ impl Module for Noop {
     }
 }
 
+unit!(Failing);
+impl Module for Failing {
+    type Io<'a> = Empty<'a>;
+    async fn call(&self, _: &Ctx, _: Empty<'_>) -> Result<(), NodeError> {
+        Err(NodeError::msg("failed on purpose"))
+    }
+}
+
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields, default)]
 struct PriceConfig {
@@ -202,6 +210,7 @@ fn registry() -> Arc<Registry> {
         Registry::builder()
             .decode::<Dec>("Dec")
             .module::<Noop>("Noop")
+            .module::<Failing>("Failing")
             .module::<Price>("Price")
             .module::<Reader>("Reader")
             .join::<J>("J")
@@ -295,7 +304,7 @@ async fn a_failed_detached_path_stops_the_joins_it_could_reach() {
     let links = r#""decode -> encode", "decode -> f", "f -> a", "f -> b", "f -> other", "a -> j", "b -> j",
                    "j -> r""#;
     let nodes = "encode = { module = \"EncNothing\" }\nf = { module = \"Noop\" }\n\
-                 a = { module = \"Price\", config = { fail = true } }\nb = { module = \"Price\" }\n\
+                 a = { module = \"Failing\" }\nb = { module = \"Price\" }\n\
                  other = { module = \"Reader\", config = { name = \"other\" } }\n\
                  j = { module = \"J\" }\nr = { module = \"Reader\", config = { name = \"r\" } }";
     let links = links.replace("\"f -> other\"", "\"b -> other\"");
