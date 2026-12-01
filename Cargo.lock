@@ -687,6 +687,8 @@ dependencies = [
  "forkline-macros",
  "forkline-plan",
  "tokio",
+ "tokio-util",
+ "tracing",
  "trybuild",
 ]
 

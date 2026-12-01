@@ -1,4 +1,4 @@
 forkline::interface! {
-    pub struct Io { read name: String }
+    pub struct Io { write name: String }
 }
 fn main() {}

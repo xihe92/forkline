@@ -103,6 +103,14 @@ pub enum TestError {
     /// The module returned an error.
     #[error("{kind}: {message}", kind = .0.kind(), message = .0.message())]
     Node(NodeError),
+    /// The module reads a key as required (`read k: T`), and the test didn't
+    /// give it. The engine never calls a module without its required keys,
+    /// so neither does the harness.
+    #[error("reads `{key}`, which the test didn't give; add it with `input` (for a join, `fork_base` or `path`)")]
+    Missing {
+        /// The key.
+        key: String,
+    },
     /// The module held the thread longer than [`Harness::max_poll`] allows in
     /// one poll (or one call, for the synchronous kinds).
     #[error(
@@ -117,7 +125,20 @@ pub enum TestError {
     },
 }
 
-/// The engine's rule for `out` and `inout` keys, applied the same way.
+/// Every required key (`read k: T`) is in `map`, as the engine checks
+/// before it calls a module.
+fn has_requirements(
+    contract: &'static [forkline_core::KeySpec],
+    map: &RequestMap,
+    slots: &[Slot],
+) -> Result<(), TestError> {
+    match forkline_core::missing_requirement(contract, map, slots) {
+        Some(spec) => Err(TestError::Missing { key: spec.name.to_owned() }),
+        None => Ok(()),
+    }
+}
+
+/// The engine's rule for `engraved` keys, applied the same way.
 fn keeps_promises(
     contract: &'static [forkline_core::KeySpec],
     map: &RequestMap,
@@ -395,6 +416,7 @@ impl<M: Module> Harness<M> {
         let contract = contract_of!(M);
         let (keys, mut map) = self.prepare(contract)?;
         let slots = Self::slots(contract.len());
+        has_requirements(contract, &map, &slots)?;
         let cx = self.cx();
         let mut longest = Duration::ZERO;
         let result = {
@@ -422,6 +444,7 @@ impl<M: Decode> Harness<M> {
         let contract = contract_of!(M);
         let (keys, mut map) = self.prepare(contract)?;
         let slots = Self::slots(contract.len());
+        has_requirements(contract, &map, &slots)?;
         self.timed(|| self.module.decode(&self.cx(), &body.into(), M::Io::bind(&mut map, &slots)))?;
         keeps_promises(contract, &map, &slots)?;
         Ok(Outputs { map, names: keys.names })
@@ -434,6 +457,7 @@ impl<M: Branch> Harness<M> {
         let contract = contract_of!(M);
         let (_, mut map) = self.prepare(contract)?;
         let slots = Self::slots(contract.len());
+        has_requirements(contract, &map, &slots)?;
         let label = self.timed(|| self.module.choose(&self.cx(), M::Io::bind(&mut map, &slots)))?;
         keeps_promises(contract, &map, &slots)?;
         Ok(label)
@@ -446,6 +470,7 @@ impl<M: MultiBranch> Harness<M> {
         let contract = contract_of!(M);
         let (_, mut map) = self.prepare(contract)?;
         let slots = Self::slots(contract.len());
+        has_requirements(contract, &map, &slots)?;
         let labels = self.timed(|| self.module.choose(&self.cx(), M::Io::bind(&mut map, &slots)))?;
         keeps_promises(contract, &map, &slots)?;
         Ok(labels)
@@ -458,6 +483,7 @@ impl<M: Encode> Harness<M> {
         let contract = contract_of!(M);
         let (_, mut map) = self.prepare(contract)?;
         let slots = Self::slots(contract.len());
+        has_requirements(contract, &map, &slots)?;
         self.timed(|| self.module.encode(&self.cx(), M::Io::bind(&mut map, &slots)))
     }
 }
@@ -468,6 +494,7 @@ impl<M: Terminal> Harness<M> {
         let contract = contract_of!(M);
         let (_, mut map) = self.prepare(contract)?;
         let slots = Self::slots(contract.len());
+        has_requirements(contract, &map, &slots)?;
         self.timed(|| self.module.respond(&self.cx(), M::Io::bind(&mut map, &slots), error))
     }
 }
@@ -497,6 +524,8 @@ impl<M: Build> Harness<M> {
         for changes in &self.paths {
             let mut path = base.clean_copy();
             Self::fill(&mut keys, &mut path, changes)?;
+            has_requirements(contract, &path, &slots)?;
+            has_requirements(contract, &merged, &slots)?;
             let step = self.timed(|| on_path(&self.module, &cx, &mut path, &mut merged, &slots))?;
             arrivals.push(path);
             if step == JoinStep::Done {

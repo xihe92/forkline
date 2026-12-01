@@ -3,7 +3,7 @@ pub struct NoDefault;
 
 forkline::interface! {
     pub struct Io {
-        inout value: NoDefault,
+        tentative value: NoDefault,
     }
 }
 

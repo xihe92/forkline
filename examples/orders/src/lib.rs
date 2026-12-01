@@ -37,61 +37,61 @@ pub struct Item {
 forkline::interface! {
     /// What the decoder extracts from the request.
     pub struct OrderIo {
-        out items: Vec<Item>,
-        out delivery: String,
-        out postcode: String,
+        engraved items:    Vec<Item>,
+        engraved delivery: String,
+        engraved postcode: String,
     }
 }
 
 forkline::interface! {
     /// Pricing reads the items and writes the subtotal.
     pub struct PriceIo {
-        in  items: Vec<Item>,
-        out subtotal_cents: u64,
+        read     items:          Vec<Item>,
+        engraved subtotal_cents: u64,
     }
 }
 
 forkline::interface! {
     /// The branch reads the delivery speed.
     pub struct RouteIo {
-        in delivery: String,
+        read delivery: String,
     }
 }
 
 forkline::interface! {
     /// A shipping quote for the postcode.
     pub struct ShippingIo {
-        in  postcode: String,
-        out shipping_cents: u64,
-        out days: u32,
+        read     postcode:       String,
+        engraved shipping_cents: u64,
+        engraved days:           u32,
     }
 }
 
 forkline::interface! {
     /// The delivery date's offset, from the quoted days.
     pub struct EtaIo {
-        in  days: u32,
-        out arrives_in: String,
+        read     days:       u32,
+        engraved arrives_in: String,
     }
 }
 
 forkline::interface! {
     /// The join adds up what each path priced.
     pub struct TotalIo {
-        opt   subtotal_cents: u64,
-        opt   shipping_cents: u64,
-        inout total_cents: u64,
+        read     subtotal_cents: Option<u64>,
+        read     shipping_cents: Option<u64>,
+        engraved total_cents:    u64,
     }
 }
 
 forkline::interface! {
     /// The encoder reads the quote.
     pub struct ReplyIo {
-        in delivery: String,
-        in subtotal_cents: u64,
-        in shipping_cents: u64,
-        in total_cents: u64,
-        in arrives_in: String,
+        read delivery:       String,
+        read subtotal_cents: u64,
+        read shipping_cents: u64,
+        read total_cents:    u64,
+        read arrives_in:     String,
     }
 }
 
@@ -159,7 +159,7 @@ impl Build for Pricing {
 impl Module for Pricing {
     type Io<'a> = PriceIo<'a>;
     async fn call(&self, cx: &Ctx, mut io: PriceIo<'_>) -> Result<(), NodeError> {
-        let items = io.items().cloned().unwrap_or_default();
+        let items = io.items().clone();
         if items.iter().any(|i| i.sku.is_empty() || !i.sku.chars().all(|c| c.is_ascii_alphanumeric())) {
             return Err(NodeError::bad_request("every `sku` must be letters and digits"));
         }
@@ -193,9 +193,9 @@ impl Build for ByDelivery {
 impl Branch for ByDelivery {
     type Io<'a> = RouteIo<'a>;
     fn choose(&self, _cx: &Ctx, io: RouteIo<'_>) -> Result<&'static str, NodeError> {
-        match io.delivery().map(String::as_str) {
-            Some("standard") => Ok("standard"),
-            Some("express") => Ok("express"),
+        match io.delivery().as_str() {
+            "standard" => Ok("standard"),
+            "express" => Ok("express"),
             other => Err(NodeError::bad_request(format!("`delivery` must be standard or express, got {other:?}"))),
         }
     }
@@ -228,7 +228,7 @@ impl Build for Shipping {
 impl Module for Shipping {
     type Io<'a> = ShippingIo<'a>;
     async fn call(&self, cx: &Ctx, mut io: ShippingIo<'_>) -> Result<(), NodeError> {
-        let postcode = io.postcode().cloned().unwrap_or_default();
+        let postcode = io.postcode().clone();
         if postcode.is_empty() || !postcode.chars().all(|c| c.is_ascii_digit()) {
             return Err(NodeError::bad_request("`postcode` must be digits"));
         }
@@ -258,7 +258,7 @@ impl Build for Eta {
 impl Module for Eta {
     type Io<'a> = EtaIo<'a>;
     async fn call(&self, _cx: &Ctx, mut io: EtaIo<'_>) -> Result<(), NodeError> {
-        let days = io.days().copied().unwrap_or(0);
+        let days = *io.days();
         io.set_arrives_in(if days == 1 { "1 day".into() } else { format!("{days} days") });
         Ok(())
     }
@@ -314,11 +314,11 @@ impl Encode for QuoteEncoder {
     type Io<'a> = ReplyIo<'a>;
     fn encode(&self, _cx: &Ctx, io: ReplyIo<'_>) -> Result<Reply, NodeError> {
         let quote = Quote {
-            delivery: io.delivery().map_or("", String::as_str),
-            subtotal_cents: io.subtotal_cents().copied().unwrap_or(0),
-            shipping_cents: io.shipping_cents().copied().unwrap_or(0),
-            total_cents: io.total_cents().copied().unwrap_or(0),
-            arrives_in: io.arrives_in().map_or("", String::as_str),
+            delivery: io.delivery(),
+            subtotal_cents: *io.subtotal_cents(),
+            shipping_cents: *io.shipping_cents(),
+            total_cents: *io.total_cents(),
+            arrives_in: io.arrives_in(),
         };
         let (name, value) = json_header();
         Ok(Reply::ok(serde_json::to_vec(&quote)?).with_header(name, value))

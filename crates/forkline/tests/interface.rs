@@ -5,15 +5,15 @@ use bytes::Bytes;
 use forkline::{Access, Interface, RequestMap};
 
 forkline::interface! {
-    /// Every access kind.
+    /// Every access word.
     pub struct AllIo {
-        /// Read only.
-        in     result_text: String,
-        in     elapsed_ms: i64,
-        inout  summary: String,
-        out    first: bool,
-        unset  scratch: Vec<u8>,
-        optunset receipt: String,
+        /// Read, and must be there.
+        read      result_text: String,
+        read      elapsed_ms:  Option<i64>,
+        tentative summary:     String,
+        engraved  first:       bool,
+        erased    scratch:     Vec<u8>,
+        read      receipt:     std::option::Option<String>,
     }
 }
 
@@ -22,7 +22,17 @@ forkline::interface! {
 }
 
 forkline::interface! {
-    pub(crate) struct Trailing { in body: Bytes, }
+    pub(crate) struct Trailing { read body: Bytes, }
+}
+
+forkline::interface! {
+    /// Keys may be named after the access words.
+    pub struct Named {
+        read      read:      u8,
+        engraved  engraved:  u8,
+        tentative tentative: u8,
+        erased    erased:    u8,
+    }
 }
 
 #[test]
@@ -31,13 +41,29 @@ fn the_contract_lists_every_key_in_order() {
     let names: Vec<_> = c.iter().map(|k| k.name).collect();
     assert_eq!(names, ["result_text", "elapsed_ms", "summary", "first", "scratch", "receipt"]);
     let access: Vec<_> = c.iter().map(|k| k.access).collect();
-    assert_eq!(access, [Access::In, Access::In, Access::InOut, Access::Out, Access::Unset, Access::OptUnset]);
-    assert!(Access::OptUnset.reads() && Access::OptUnset.writes());
-    assert_eq!(Access::OptUnset.to_string(), "optunset");
+    assert_eq!(
+        access,
+        [Access::Read, Access::ReadOpt, Access::Tentative, Access::Engraved, Access::Erased, Access::ReadOpt]
+    );
+    // `read k: Option<T>` is a key of type `T` that may be absent.
     assert_eq!((c[1].type_id)(), std::any::TypeId::of::<i64>());
+    assert_eq!((c[5].type_name)(), "alloc::string::String");
     assert_eq!((c[4].type_name)(), "alloc::vec::Vec<u8>");
     assert!(Empty0::CONTRACT.is_empty());
     assert_eq!(Trailing::CONTRACT.len(), 1);
+    assert_eq!(Named::CONTRACT.iter().map(|k| k.name).collect::<Vec<_>>(), ["read", "engraved", "tentative", "erased"]);
+}
+
+#[test]
+fn each_word_says_what_the_checks_rely_on() {
+    let all = [Access::Read, Access::ReadOpt, Access::Engraved, Access::Tentative, Access::Erased];
+    let only = |f: fn(Access) -> bool| all.into_iter().filter(|a| f(*a)).collect::<Vec<_>>();
+    assert_eq!(only(Access::requires), [Access::Read]);
+    assert_eq!(only(Access::promises), [Access::Engraved]);
+    assert_eq!(only(Access::removes), [Access::Erased]);
+    assert_eq!(only(Access::writes), [Access::Engraved, Access::Tentative, Access::Erased]);
+    let names: Vec<_> = all.iter().map(ToString::to_string).collect();
+    assert_eq!(names, ["read", "read Option", "engraved", "tentative", "erased"]);
 }
 
 #[test]
@@ -52,22 +78,22 @@ fn accessors_read_and_write_through_the_bound_slots() {
     map.clear_dirty();
 
     let mut io = AllIo::bind(&mut map, &slots);
-    assert_eq!(io.result_text().map(String::as_str), Some("resp"));
+    // A required read returns the value itself; an optional one an `Option`.
+    assert_eq!(io.result_text(), "resp");
     assert_eq!(io.elapsed_ms(), Some(&42));
     assert_eq!(io.summary(), None);
-    assert_eq!(io.summary_mut(), None, "no value to mutate yet");
+    assert_eq!(io.summary_mut(), None, "no value to change yet");
     io.set_summary("a".into());
     io.summary_mut().unwrap().push('b');
     io.set_first(true);
-    io.unset_scratch();
-    assert_eq!(io.receipt().map(String::as_str), Some("r"), "optunset reads...");
-    io.unset_receipt(); // ...and removes
+    assert_eq!(io.scratch(), Some(&vec![1]), "erased reads first...");
+    io.unset_scratch(); // ...and removes
+    assert_eq!(io.receipt().map(String::as_str), Some("r"));
 
     assert_eq!(map.get::<String>(3).map(String::as_str), Some("ab"));
     assert_eq!(map.get::<bool>(1), Some(&true));
     assert!(!map.contains(2));
-    assert!(!map.contains(5));
-    assert_eq!(map.dirty_slots().collect::<Vec<_>>(), vec![1, 2, 3, 5]);
+    assert_eq!(map.dirty_slots().collect::<Vec<_>>(), vec![1, 2, 3]);
 }
 
 #[test]
@@ -75,20 +101,30 @@ fn a_short_binding_reads_as_absent_instead_of_panicking() {
     let mut map = RequestMap::with_slots(1);
     map.set(0, String::from("x"));
     let mut io = AllIo::bind(&mut map, &[0]);
-    assert!(io.result_text().is_some());
+    assert_eq!(io.result_text(), "x");
     assert_eq!(io.elapsed_ms(), None);
     io.set_first(true); // ignored, no slot
 }
 
-/// A value type with no `Default`: its `inout` key has no usable
-/// `_or_default`, and the interface still compiles.
+#[test]
+#[should_panic(expected = "required key `result_text` is missing")]
+fn a_required_read_on_a_map_without_the_key_panics_naming_it() {
+    // The engine and the testkit check required keys before calling a
+    // module; only a view bound by hand can get here.
+    let mut map = RequestMap::with_slots(6);
+    let io = AllIo::bind(&mut map, &[0, 1, 2, 3, 4, 5]);
+    let _ = io.result_text();
+}
+
+/// A value type with no `Default`: its key has no usable `_or_default`, and
+/// the interface still compiles.
 #[derive(Clone, Debug)]
 pub struct NoDefault(u8);
 
 forkline::interface! {
     pub struct Counts {
-        inout tally: Vec<u32>,
-        inout odd: NoDefault,
+        engraved  tally: Vec<u32>,
+        tentative odd:   NoDefault,
     }
 }
 
@@ -112,39 +148,6 @@ fn or_default_stores_the_default_once_and_copies_a_shared_value() {
 
     // A short binding is absent, as with every accessor.
     assert!(Counts::bind(&mut map, &[]).tally_or_default().is_none());
-}
-
-forkline::interface! {
-    /// The two other combinations with `unset`.
-    pub struct Removing {
-        outunset   discount: u64,
-        inoutunset session: String,
-    }
-}
-
-#[test]
-fn outunset_and_inoutunset_write_or_remove() {
-    let access: Vec<_> = Removing::CONTRACT.iter().map(|k| k.access).collect();
-    assert_eq!(access, [Access::OutUnset, Access::InOutUnset]);
-    assert!(!Access::OutUnset.reads() && Access::OutUnset.writes());
-    assert!(Access::InOutUnset.reads() && Access::InOutUnset.writes());
-    assert_eq!(
-        (Access::OutUnset.to_string(), Access::InOutUnset.to_string()),
-        ("outunset".into(), "inoutunset".into())
-    );
-
-    let mut map = RequestMap::with_slots(2);
-    let mut io = Removing::bind(&mut map, &[0, 1]);
-    io.set_discount(5); // outunset: set...
-    io.unset_discount(); // ...or remove
-    io.set_session("a".into()); // inoutunset: set, read, change, remove
-    io.session_mut().unwrap().push('b');
-    assert_eq!(io.session().map(String::as_str), Some("ab"));
-    io.session_or_default().unwrap().push('c');
-    assert_eq!(io.session().map(String::as_str), Some("abc"));
-    io.unset_session();
-    assert!(!map.contains(0) && !map.contains(1));
-    assert_eq!(map.dirty_slots().collect::<Vec<_>>(), vec![0, 1]);
 }
 
 #[test]

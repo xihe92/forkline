@@ -27,65 +27,83 @@ pub fn unkept_promise_error(spec: &KeySpec) -> NodeError {
     NodeError::new(
         ErrorKind::Module,
         format!(
-            "declares `{} {}` but returned without it (declare it `outunset` if it may not write it)",
+            "declares `{} {}` but returned without it (declare it `tentative` if it may not write it)",
             spec.access, spec.name
         ),
+    )
+}
+
+/// The first key `contract` requires ([`Access::requires`]) that `map`
+/// doesn't hold, before the module runs. The plan checks prove every
+/// required key is there; the engine checks again so that a required read's
+/// getter never finds it missing.
+pub fn missing_requirement(contract: &'static [KeySpec], map: &RequestMap, slots: &[Slot]) -> Option<&'static KeySpec> {
+    contract
+        .iter()
+        .enumerate()
+        .find(|(i, spec)| spec.access.requires() && !slots.get(*i).is_some_and(|s| map.contains(*s)))
+        .map(|(_, spec)| spec)
+}
+
+/// The error for a node whose required key is missing before it runs: a
+/// state the plan checks rule out.
+pub fn missing_requirement_error(spec: &KeySpec) -> NodeError {
+    NodeError::new(
+        ErrorKind::Internal,
+        format!("reads `{}`, but it is missing; the plan checks should have ruled this out", spec.name),
     )
 }
 
 /// How a module uses a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Access {
-    /// Read only; validation requires it to be written upstream.
-    In,
-    /// Read only if present; not required upstream.
-    Opt,
-    /// Written: the module must leave the key in the map, and the engine
-    /// fails it if it returns without it.
-    Out,
-    /// Read and written; like `Out`, it must leave the key in the map.
-    InOut,
-    /// Removed from the map.
-    Unset,
-    /// Read if present, then removed: for a join that folds each path's
-    /// value of a key into another key, then removes it so the paths' values
-    /// don't conflict.
-    OptUnset,
-    /// Written or removed.
-    OutUnset,
-    /// Read, written or removed.
-    InOutUnset,
+    /// `read k: T`: read only, and must be there. The plan checks prove it
+    /// is, and the getter returns the value itself.
+    Read,
+    /// `read k: Option<T>`: read only, and may be absent.
+    ReadOpt,
+    /// `engraved`: written here for sure, and nothing writes or erases it
+    /// afterwards. The engine fails the module if it returns without it.
+    Engraved,
+    /// `tentative`: may be set or changed here, or left alone; promises
+    /// nothing, and can't remove the key.
+    Tentative,
+    /// `erased`: removed here; may be read first.
+    Erased,
 }
 
 impl Access {
-    /// True when the module must leave the key in the map: `out` and `inout`.
-    /// The plan checks rely on it downstream, and the engine enforces it.
+    /// True when the module must leave the key in the map: `engraved`. The
+    /// plan checks rely on it downstream, and the engine enforces it.
     pub fn promises(self) -> bool {
-        matches!(self, Access::Out | Access::InOut)
+        self == Access::Engraved
     }
 
-    /// True when the module may read the key.
-    pub fn reads(self) -> bool {
-        matches!(self, Access::In | Access::Opt | Access::InOut | Access::OptUnset | Access::InOutUnset)
+    /// True when the key must be there before the module runs: `read` of a
+    /// plain type.
+    pub fn requires(self) -> bool {
+        self == Access::Read
     }
 
-    /// True when the module may change the key.
+    /// True when the module may change the key: write, change or remove it.
     pub fn writes(self) -> bool {
-        !matches!(self, Access::In | Access::Opt)
+        matches!(self, Access::Engraved | Access::Tentative | Access::Erased)
+    }
+
+    /// True when the module may remove the key: `erased`.
+    pub fn removes(self) -> bool {
+        self == Access::Erased
     }
 }
 
 impl fmt::Display for Access {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Access::In => "in",
-            Access::Opt => "opt",
-            Access::Out => "out",
-            Access::InOut => "inout",
-            Access::Unset => "unset",
-            Access::OptUnset => "optunset",
-            Access::OutUnset => "outunset",
-            Access::InOutUnset => "inoutunset",
+            Access::Read => "read",
+            Access::ReadOpt => "read Option",
+            Access::Engraved => "engraved",
+            Access::Tentative => "tentative",
+            Access::Erased => "erased",
         })
     }
 }

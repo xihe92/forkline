@@ -1,1 +1,1 @@
-error: plan `one_arm_writes`, node `total`: reads `price`, but when `route` picks `express`, nothing on the way writes it (declare it `opt` if it may be absent)
+error: plan `one_arm_writes`, node `total`: reads `price`, but when `route` picks `express`, nothing on the way writes it (read it as an `Option` if it may be absent)

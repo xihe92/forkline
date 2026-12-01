@@ -1,4 +1,4 @@
 forkline::interface! {
-    pub struct Io { in name: String, out name: String }
+    pub struct Io { read name: String, engraved name: String }
 }
 fn main() {}

@@ -20,8 +20,8 @@ pub struct ExecPlan {
     /// there exists only to reach the join, so the join's `Done` cancels it.
     /// Empty for other nodes.
     pub(crate) only_to: Vec<FixedBitSet>,
-    /// For each node, the slots it must leave in the map (declared `out` or
-    /// `inout`), with each one's index in its contract.
+    /// For each node, the slots it must leave in the map (declared
+    /// `engraved`), with each one's index in its contract.
     pub(crate) promised: Vec<Box<[(forkline_core::Slot, usize)]>>,
     /// The encode node.
     pub(crate) encode: Option<NodeId>,

@@ -1,0 +1,5 @@
+error: `in` is no longer an access word: write `read` (see the CHANGELOG); expected `read`, `engraved`, `tentative` or `erased`
+ --> tests/ui/old_in.rs:2:21
+  |
+2 |     pub struct Io { in name: String }
+  |                     ^^

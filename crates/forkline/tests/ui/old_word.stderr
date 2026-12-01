@@ -1,0 +1,5 @@
+error: `inout` is no longer an access word (see the CHANGELOG); expected `read`, `engraved`, `tentative` or `erased`
+ --> tests/ui/old_word.rs:2:21
+  |
+2 |     pub struct Io { inout name: String }
+  |                     ^^^^^

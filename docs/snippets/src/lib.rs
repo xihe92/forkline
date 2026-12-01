@@ -19,8 +19,8 @@ use serde::{Deserialize, Serialize};
 forkline::interface! {
     /// Reads `name`, writes `greeting`.
     pub struct GreetIo {
-        in  name: String,
-        out greeting: String,
+        read     name:     String,
+        engraved greeting: String,
     }
 }
 
@@ -38,7 +38,7 @@ impl Build for Greet {
 impl Module for Greet {
     type Io<'a> = GreetIo<'a>;
     async fn call(&self, _cx: &Ctx, mut io: GreetIo<'_>) -> Result<(), NodeError> {
-        let name = io.name().cloned().unwrap_or_default();
+        let name = io.name().clone();
         io.set_greeting(format!("hello, {name}"));
         Ok(())
     }
@@ -78,7 +78,7 @@ impl Build for Greeting {
 impl Module for Greeting {
     type Io<'a> = GreetIo<'a>;
     async fn call(&self, _cx: &Ctx, mut io: GreetIo<'_>) -> Result<(), NodeError> {
-        let name = io.name().cloned().unwrap_or_default();
+        let name = io.name().clone();
         let text = format!("{} {name}", self.salutation);
         io.set_greeting(if self.loud { text.to_uppercase() } else { text });
         Ok(())
@@ -121,7 +121,7 @@ impl Order {
 forkline::interface! {
     /// The decoder writes the whole order under one key.
     pub struct OrderDecodeIo {
-        out order: Order,
+        engraved order: Order,
     }
 }
 
@@ -151,7 +151,7 @@ impl Decode for OrderDecoder {
 forkline::interface! {
     /// A branch reads what it needs to choose.
     pub struct ByFlagIo {
-        in order: Order,
+        read order: Order,
     }
 }
 
@@ -169,10 +169,10 @@ impl Build for ByFlag {
 impl Branch for ByFlag {
     type Io<'a> = ByFlagIo<'a>;
     fn choose(&self, _cx: &Ctx, io: ByFlagIo<'_>) -> Result<&'static str, NodeError> {
-        match io.order().map(|o| o.flag) {
-            Some(1) => Ok("standard"),
-            Some(2) => Ok("express"),
-            other => Err(NodeError::bad_request(format!("flag must be 1 or 2, got {other:?}"))),
+        match io.order().flag {
+            1 => Ok("standard"),
+            2 => Ok("express"),
+            other => Err(NodeError::bad_request(format!("flag must be 1 or 2, got {other}"))),
         }
     }
 }
@@ -182,8 +182,8 @@ impl Branch for ByFlag {
 forkline::interface! {
     /// Each delivery path prices the order.
     pub struct PriceIo {
-        in  order: Order,
-        out price_cents: u64,
+        read     order:       Order,
+        engraved price_cents: u64,
     }
 }
 
@@ -211,7 +211,7 @@ impl Build for Delivery {
 impl Module for Delivery {
     type Io<'a> = PriceIo<'a>;
     async fn call(&self, _cx: &Ctx, mut io: PriceIo<'_>) -> Result<(), NodeError> {
-        let subtotal = io.order().map(Order::subtotal_cents).unwrap_or_default();
+        let subtotal = io.order().subtotal_cents();
         io.set_price_cents(subtotal + self.charge_cents);
         Ok(())
     }
@@ -243,7 +243,7 @@ impl Join for Rejoin {
 forkline::interface! {
     /// The multibranch reads the channels the order asks for.
     pub struct ChannelsIo {
-        in order: Order,
+        read order: Order,
     }
 }
 
@@ -262,7 +262,7 @@ impl MultiBranch for Channels {
     type Io<'a> = ChannelsIo<'a>;
     fn choose(&self, _cx: &Ctx, io: ChannelsIo<'_>) -> Result<Vec<&'static str>, NodeError> {
         let mut labels = Vec::new();
-        for channel in io.order().map(|o| o.notify.as_slice()).unwrap_or_default() {
+        for channel in &io.order().notify {
             labels.push(match channel.as_str() {
                 "email" => "email",
                 "sms" => "sms",
@@ -278,8 +278,8 @@ impl MultiBranch for Channels {
 forkline::interface! {
     /// One notification; every channel's node writes `receipt`.
     pub struct NotifyIo {
-        in  order: Order,
-        out receipt: String,
+        read      order:   Order,
+        tentative receipt: String,
     }
 }
 
@@ -307,7 +307,7 @@ impl Build for Notify {
 impl Module for Notify {
     type Io<'a> = NotifyIo<'a>;
     async fn call(&self, _cx: &Ctx, mut io: NotifyIo<'_>) -> Result<(), NodeError> {
-        let id = io.order().map(|o| o.id.clone()).unwrap_or_default();
+        let id = &io.order().id;
         io.set_receipt(format!("{}: order {id}", self.channel));
         Ok(())
     }
@@ -318,8 +318,8 @@ impl Module for Notify {
 forkline::interface! {
     /// The join folds each path's receipt into the list, then removes it.
     pub struct ReceiptsIo {
-        optunset receipt: String,
-        inout    receipts: Vec<String>,
+        erased   receipt:  String,
+        engraved receipts: Vec<String>,
     }
 }
 
@@ -374,7 +374,7 @@ impl Build for Subtotal {
 impl Module for Subtotal {
     type Io<'a> = PriceIo<'a>;
     async fn call(&self, cx: &Ctx, mut io: PriceIo<'_>) -> Result<(), NodeError> {
-        let order = io.order().cloned().ok_or_else(|| NodeError::bad_request("no order"))?;
+        let order = io.order().clone();
         let cents = self.pool.run(cx, move || order.subtotal_cents()).await?;
         io.set_price_cents(cents);
         Ok(())
@@ -397,7 +397,7 @@ impl Build for PriceViaPlan {
 impl Module for PriceViaPlan {
     type Io<'a> = PriceIo<'a>;
     async fn call(&self, cx: &Ctx, mut io: PriceIo<'_>) -> Result<(), NodeError> {
-        let body = serde_json::to_vec(io.order().ok_or_else(|| NodeError::bad_request("no order"))?)?;
+        let body = serde_json::to_vec(io.order())?;
         let reply = cx.execute_plan("price", body).await?.into_result()?;
         let cents: u64 = std::str::from_utf8(&reply)?.parse()?;
         io.set_price_cents(cents);
@@ -410,9 +410,9 @@ impl Module for PriceViaPlan {
 forkline::interface! {
     /// The quote encoder reads the order and its price.
     pub struct QuoteIo {
-        in  order: Order,
-        in  price_cents: u64,
-        opt receipts: Vec<String>,
+        read order:       Order,
+        read price_cents: u64,
+        read receipts:    Option<Vec<String>>,
     }
 }
 
@@ -437,8 +437,8 @@ impl Build for QuoteEncoder {
 impl Encode for QuoteEncoder {
     type Io<'a> = QuoteIo<'a>;
     fn encode(&self, _cx: &Ctx, io: QuoteIo<'_>) -> Result<Reply, NodeError> {
-        let order = io.order().map_or("", |o| o.id.as_str());
-        let price_cents = io.price_cents().copied().unwrap_or_default();
+        let order = io.order().id.as_str();
+        let price_cents = *io.price_cents();
         let receipts = io.receipts().map_or(&[][..], Vec::as_slice);
         let body = serde_json::to_vec(&Quote { order, price_cents, receipts })?;
         Ok(Reply::ok(body).with_header(CONTENT_TYPE, HeaderValue::from_static("application/json")))
@@ -449,7 +449,7 @@ impl Encode for QuoteEncoder {
 forkline::interface! {
     /// The text encoder reads the price.
     pub struct PriceTextIo {
-        in price_cents: u64,
+        read price_cents: u64,
     }
 }
 
@@ -467,7 +467,7 @@ impl Build for PriceText {
 impl Encode for PriceText {
     type Io<'a> = PriceTextIo<'a>;
     fn encode(&self, _cx: &Ctx, io: PriceTextIo<'_>) -> Result<Reply, NodeError> {
-        Ok(Reply::ok(io.price_cents().copied().unwrap_or_default().to_string()))
+        Ok(Reply::ok(io.price_cents().to_string()))
     }
 }
 

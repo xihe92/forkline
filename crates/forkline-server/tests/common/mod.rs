@@ -19,15 +19,15 @@ use tokio_util::sync::CancellationToken;
 
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct BodyIo { out payload: Bytes }
+    pub struct BodyIo { engraved payload: Bytes }
 }
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct WorkIo { in payload: Bytes, out reply: Bytes }
+    pub struct WorkIo { read payload: Bytes, engraved reply: Bytes }
 }
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct OutIo { in reply: Bytes }
+    pub struct OutIo { read reply: Bytes }
 }
 
 pub struct BodyDecoder;
@@ -69,7 +69,7 @@ impl Build for Work {
 impl Module for Work {
     type Io<'a> = WorkIo<'a>;
     async fn call(&self, _: &Ctx, mut io: WorkIo<'_>) -> Result<(), NodeError> {
-        let payload = io.payload().cloned().unwrap_or_default();
+        let payload = io.payload().clone();
         let text = String::from_utf8_lossy(&payload).into_owned();
         let (delay, text) = match text.split_once('|') {
             Some((ms, rest)) if ms.parse::<u64>().is_ok() => (ms.parse().unwrap_or(0), rest.to_owned()),
@@ -99,7 +99,7 @@ impl Build for ReplyEncoder {
 impl Encode for ReplyEncoder {
     type Io<'a> = OutIo<'a>;
     fn encode(&self, _: &Ctx, io: OutIo<'_>) -> Result<Reply, NodeError> {
-        Ok(Reply::ok(io.reply().cloned().unwrap_or_default()))
+        Ok(Reply::ok(io.reply().clone()))
     }
 }
 
@@ -121,7 +121,7 @@ impl Build for Pooled {
 impl Module for Pooled {
     type Io<'a> = WorkIo<'a>;
     async fn call(&self, cx: &Ctx, mut io: WorkIo<'_>) -> Result<(), NodeError> {
-        let text = String::from_utf8_lossy(&io.payload().cloned().unwrap_or_default()).into_owned();
+        let text = String::from_utf8_lossy(io.payload()).into_owned();
         let (ms, text) =
             text.split_once('|').and_then(|(ms, t)| Some((ms.parse::<u64>().ok()?, t.to_owned()))).unwrap_or((0, text));
         let reply = self

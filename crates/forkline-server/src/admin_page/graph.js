@@ -152,7 +152,7 @@
     const up = upstream(from);
     const target = nodes.get(to);
     const carried = (target ? target.contract : [])
-      .filter((k) => ["in", "opt", "inout", "optunset", "inoutunset"].includes(k.access))
+      .filter((k) => ["read", "read_optional"].includes(k.access))
       .filter((k) => ((lineage.get(k.key) || {}).written_by || []).some((w) => up.has(w)))
       .map((k) => k.key);
     const title = document.createElementNS(SVG, "title");

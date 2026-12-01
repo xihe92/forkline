@@ -48,10 +48,10 @@ const KEYS: usize = 4;
 interface! {
     #[forkline(crate = forkline_core)]
     pub struct Keys {
-        inoutunset k0: Vec<u32>,
-        inoutunset k1: Vec<u32>,
-        inoutunset k2: Vec<u32>,
-        inoutunset k3: Vec<u32>,
+        tentative k0: Vec<u32>,
+        tentative k1: Vec<u32>,
+        tentative k2: Vec<u32>,
+        tentative k3: Vec<u32>,
     }
 }
 
@@ -66,28 +66,6 @@ enum Op {
     Remove,
 }
 
-fn apply(io: &mut Keys<'_>, key: usize, op: Op, id: u32) {
-    macro_rules! on {
-        ($set:ident, $mut_:ident, $unset:ident) => {
-            match op {
-                Op::Set => io.$set(vec![id]),
-                Op::Change => {
-                    if let Some(v) = io.$mut_() {
-                        v.push(id);
-                    }
-                }
-                Op::Remove => io.$unset(),
-            }
-        };
-    }
-    match key {
-        0 => on!(set_k0, k0_mut, unset_k0),
-        1 => on!(set_k1, k1_mut, unset_k1),
-        2 => on!(set_k2, k2_mut, unset_k2),
-        _ => on!(set_k3, k3_mut, unset_k3),
-    }
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StepConfig {
@@ -97,27 +75,108 @@ struct StepConfig {
     delay_ms: u64,
 }
 
-/// Waits, then fails or applies its operations.
-struct Step(StepConfig);
-impl Build for Step {
-    type Config = StepConfig;
-    fn build(c: StepConfig) -> Result<Self, BuildError> {
-        Ok(Self(c))
-    }
+/// Applies one operation to one key of a step's view. A key the step
+/// removes is `erased` in its contract and is never set or changed there; any
+/// other key it touches is `tentative`.
+macro_rules! on {
+    (tentative, $io:ident, $set:ident, $mut_:ident, $unset:ident, $op:expr, $id:expr) => {
+        match $op {
+            Op::Set => $io.$set(vec![$id]),
+            Op::Change => {
+                if let Some(v) = $io.$mut_() {
+                    v.push($id);
+                }
+            }
+            Op::Remove => unreachable!("a tentative key is never removed"),
+        }
+    };
+    (erased, $io:ident, $set:ident, $mut_:ident, $unset:ident, $op:expr, $id:expr) => {
+        match $op {
+            Op::Remove => $io.$unset(),
+            Op::Set | Op::Change => unreachable!("an erased key is only removed"),
+        }
+    };
 }
-impl Module for Step {
-    type Io<'a> = Keys<'a>;
-    async fn call(&self, _: &Ctx, mut io: Keys<'_>) -> Result<(), NodeError> {
-        if self.0.delay_ms > 0 {
-            tokio::time::sleep(Duration::from_millis(self.0.delay_ms)).await;
+
+/// One step module per mix of tentative and erased keys, named after it:
+/// `StepTE..` has `k0` tentative, `k1` erased, and so on.
+macro_rules! steps {
+    ($($name:ident $io:ident [$w0:ident $w1:ident $w2:ident $w3:ident]),* $(,)?) => {$(
+        interface! {
+            #[forkline(crate = forkline_core)]
+            pub struct $io { $w0 k0: Vec<u32>, $w1 k1: Vec<u32>, $w2 k2: Vec<u32>, $w3 k3: Vec<u32>, }
         }
-        if self.0.fail {
-            return Err(NodeError::msg("failed on purpose"));
+        struct $name(StepConfig);
+        impl Build for $name {
+            type Config = StepConfig;
+            fn build(c: StepConfig) -> Result<Self, BuildError> {
+                Ok(Self(c))
+            }
         }
-        for &(key, op) in &self.0.ops {
-            apply(&mut io, key, op, self.0.id);
+        impl Module for $name {
+            type Io<'a> = $io<'a>;
+            async fn call(&self, _: &Ctx, mut io: $io<'_>) -> Result<(), NodeError> {
+                if self.0.delay_ms > 0 {
+                    tokio::time::sleep(Duration::from_millis(self.0.delay_ms)).await;
+                }
+                if self.0.fail {
+                    return Err(NodeError::msg("failed on purpose"));
+                }
+                for &(key, op) in &self.0.ops {
+                    match key {
+                        0 => on!($w0, io, set_k0, k0_mut, unset_k0, op, self.0.id),
+                        1 => on!($w1, io, set_k1, k1_mut, unset_k1, op, self.0.id),
+                        2 => on!($w2, io, set_k2, k2_mut, unset_k2, op, self.0.id),
+                        _ => on!($w3, io, set_k3, k3_mut, unset_k3, op, self.0.id),
+                    }
+                }
+                Ok(())
+            }
         }
-        Ok(())
+    )*};
+}
+
+steps!(
+    StepTTTT StepTTTTIo [tentative tentative tentative tentative],
+    StepTTTE StepTTTEIo [tentative tentative tentative erased],
+    StepTTET StepTTETIo [tentative tentative erased tentative],
+    StepTTEE StepTTEEIo [tentative tentative erased erased],
+    StepTETT StepTETTIo [tentative erased tentative tentative],
+    StepTETE StepTETEIo [tentative erased tentative erased],
+    StepTEET StepTEETIo [tentative erased erased tentative],
+    StepTEEE StepTEEEIo [tentative erased erased erased],
+    StepETTT StepETTTIo [erased tentative tentative tentative],
+    StepETTE StepETTEIo [erased tentative tentative erased],
+    StepETET StepETETIo [erased tentative erased tentative],
+    StepETEE StepETEEIo [erased tentative erased erased],
+    StepEETT StepEETTIo [erased erased tentative tentative],
+    StepEETE StepEETEIo [erased erased tentative erased],
+    StepEEET StepEEETIo [erased erased erased tentative],
+    StepEEEE StepEEEEIo [erased erased erased erased],
+);
+
+/// The step module for `ops`: a key it removes is erased, any other tentative.
+fn step_module(ops: &[(usize, Op)]) -> String {
+    let letters: String =
+        (0..KEYS).map(|k| if ops.iter().any(|&(key, op)| key == k && op == Op::Remove) { 'E' } else { 'T' }).collect();
+    format!("Step{letters}")
+}
+
+/// Drops sets and changes of a key the same step removes: a key has one
+/// access word in a contract, so a step either removes a key or writes it.
+fn one_word_per_key(mut ops: Vec<(usize, Op)>) -> Vec<(usize, Op)> {
+    let removed: Vec<usize> = ops.iter().filter(|(_, op)| *op == Op::Remove).map(|(k, _)| *k).collect();
+    ops.retain(|(k, op)| *op == Op::Remove || !removed.contains(k));
+    ops
+}
+
+/// Sets a key of the full view (the joins only set).
+fn apply(io: &mut Keys<'_>, key: usize, op: Op, id: u32) {
+    match key {
+        0 => on!(tentative, io, set_k0, k0_mut, unset_k0, op, id),
+        1 => on!(tentative, io, set_k1, k1_mut, unset_k1, op, id),
+        2 => on!(tentative, io, set_k2, k2_mut, unset_k2, op, id),
+        _ => on!(tentative, io, set_k3, k3_mut, unset_k3, op, id),
     }
 }
 
@@ -231,7 +290,22 @@ fn registry() -> Arc<Registry> {
     Arc::new(
         Registry::builder()
             .decode::<Start>("Start")
-            .module::<Step>("Step")
+            .module::<StepTTTT>("StepTTTT")
+            .module::<StepTTTE>("StepTTTE")
+            .module::<StepTTET>("StepTTET")
+            .module::<StepTTEE>("StepTTEE")
+            .module::<StepTETT>("StepTETT")
+            .module::<StepTETE>("StepTETE")
+            .module::<StepTEET>("StepTEET")
+            .module::<StepTEEE>("StepTEEE")
+            .module::<StepETTT>("StepETTT")
+            .module::<StepETTE>("StepETTE")
+            .module::<StepETET>("StepETET")
+            .module::<StepETEE>("StepETEE")
+            .module::<StepEETT>("StepEETT")
+            .module::<StepEETE>("StepEETE")
+            .module::<StepEEET>("StepEEET")
+            .module::<StepEEEE>("StepEEEE")
             .join::<MergeJoin>("MergeJoin")
             .branch::<Pick>("Pick")
             .multi_branch::<MultiPick>("MultiPick")
@@ -286,7 +360,7 @@ enum Sp {
 fn work() -> impl Strategy<Value = Work> {
     let op = prop_oneof![Just(Op::Set), Just(Op::Change), Just(Op::Remove)];
     (vec((0..KEYS, op), 0..3), proptest::bool::weighted(0.03), 0u64..3).prop_map(|(ops, fail, delay_ms)| Work {
-        ops,
+        ops: one_word_per_key(ops),
         fail,
         delay_ms,
     })
@@ -399,7 +473,8 @@ impl Builder {
         let (name, id) = self.fresh("s");
         let ops: Vec<String> = w.ops.iter().map(|(k, op)| format!("[{k}, \"{op:?}\"]")).collect();
         self.nodes.push(format!(
-            "{name} = {{ module = \"Step\", spawn = {spawn}, config = {{ id = {id}, ops = [{}], fail = {}, delay_ms = {} }} }}",
+            "{name} = {{ module = \"{}\", spawn = {spawn}, config = {{ id = {id}, ops = [{}], fail = {}, delay_ms = {} }} }}",
+            step_module(&w.ops),
             ops.join(", "),
             w.fail,
             w.delay_ms

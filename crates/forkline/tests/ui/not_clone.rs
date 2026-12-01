@@ -1,5 +1,5 @@
 struct Handle;
 forkline::interface! {
-    pub struct Io { in handle: Handle }
+    pub struct Io { read handle: Handle }
 }
 fn main() {}

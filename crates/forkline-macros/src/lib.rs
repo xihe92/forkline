@@ -2,32 +2,31 @@
 //!
 //! ```ignore
 //! forkline::interface! {
-//!     pub struct JoinIo {
-//!         in     result_text: String,
-//!         in     elapsed_ms: i64,
-//!         inout  summary: String,
-//!         out    first: bool,
-//!         unset  scratch: Vec<u8>,
-//!         optunset receipt: String,
+//!     pub struct QuoteIo {
+//!         read      order:    Order,
+//!         read      coupon:   Option<Coupon>,
+//!         engraved  price:    i64,
+//!         tentative discount: i64,
+//!         erased    receipt:  String,
 //!     }
 //! }
 //! ```
 //!
-//! generates `JoinIo<'a>` with
+//! generates `QuoteIo<'a>` with
 //!
-//! * `in`: `fn result_text(&self) -> Option<&String>`; validation requires
-//!   the key to be written upstream on every path
-//! * `opt`: the same getter, for keys that may legitimately be absent
-//! * `out`: `fn set_first(&mut self, value: bool)`
-//! * `inout`: getter, setter, `fn summary_mut(&mut self) -> Option<&mut String>`,
-//!   and `fn summary_or_default(&mut self) -> Option<&mut String>`, which
-//!   stores the type's default first if the key is absent (for types with
-//!   `Default`)
-//! * `unset`: `fn unset_scratch(&mut self)`
-//! * `optunset`: the `opt` getter and the `unset` method, for a join that
-//!   folds each path's `receipt` into another key and then removes it
-//! * `outunset`: the `out` setter and the `unset` method
-//! * `inoutunset`: every `inout` method and the `unset` method
+//! * `read k: T`: `fn order(&self) -> &Order`. The key must be there: the
+//!   plan checks prove it, and the engine checks it before the module runs.
+//! * `read k: Option<T>`: `fn coupon(&self) -> Option<&Coupon>`, for a key
+//!   that may be absent. The key's type in the plan is `T`.
+//! * `engraved`: written here for sure, and nothing writes or erases it
+//!   afterwards. `fn price(&self) -> Option<&i64>`, `fn set_price(&mut self,
+//!   value: i64)`, `fn price_mut(&mut self) -> Option<&mut i64>`, and
+//!   `fn price_or_default(&mut self) -> Option<&mut i64>`, which stores the
+//!   type's default first if the key is absent (for types with `Default`).
+//! * `tentative`: may be set or changed, or left alone; the same methods as
+//!   `engraved`, and no promise.
+//! * `erased`: removed here. `fn receipt(&self) -> Option<&String>` and
+//!   `fn unset_receipt(&mut self)`.
 //!
 //! and implements `Interface<'a>` with a `CONTRACT` listing every key.
 //!
@@ -46,14 +45,11 @@ use syn::{Attribute, Ident, Path, Token, Type, Visibility, braced};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Access {
-    In,
-    Opt,
-    Out,
-    InOut,
-    Unset,
-    OptUnset,
-    OutUnset,
-    InOutUnset,
+    Read,
+    ReadOpt,
+    Engraved,
+    Tentative,
+    Erased,
 }
 
 struct Field {
@@ -66,32 +62,53 @@ struct Field {
 impl Parse for Field {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let attrs = input.call(Attribute::parse_outer)?;
-        let access = if input.peek(Token![in]) {
-            input.parse::<Token![in]>()?;
-            Access::In
-        } else {
-            let word: Ident = input.parse()?;
-            match word.to_string().as_str() {
-                "opt" => Access::Opt,
-                "out" => Access::Out,
-                "inout" => Access::InOut,
-                "unset" => Access::Unset,
-                "optunset" => Access::OptUnset,
-                "outunset" => Access::OutUnset,
-                "inoutunset" => Access::InOutUnset,
-                _ => {
-                    return Err(syn::Error::new(
-                        word.span(),
-                        "expected `in`, `opt`, `out`, `inout`, `unset`, `optunset`, `outunset` or `inoutunset` \
-                         before the key name",
-                    ));
-                }
+        const WORDS: &str = "`read`, `engraved`, `tentative` or `erased`";
+        if input.peek(Token![in]) {
+            return Err(input.error(format!(
+                "`in` is no longer an access word: write `read` (see the CHANGELOG); expected {WORDS}"
+            )));
+        }
+        let word: Ident = input.parse()?;
+        let access = match word.to_string().as_str() {
+            "read" => Access::Read,
+            "engraved" => Access::Engraved,
+            "tentative" => Access::Tentative,
+            "erased" => Access::Erased,
+            old @ ("opt" | "out" | "inout" | "unset" | "optunset" | "outunset" | "inoutunset") => {
+                return Err(syn::Error::new(
+                    word.span(),
+                    format!("`{old}` is no longer an access word (see the CHANGELOG); expected {WORDS}"),
+                ));
             }
+            _ => return Err(syn::Error::new(word.span(), format!("expected {WORDS} before the key name"))),
         };
         let name: Ident = input.parse()?;
         input.parse::<Token![:]>()?;
         let ty: Type = input.parse()?;
+        // `read k: Option<T>` reads a key of type `T` that may be absent.
+        if access == Access::Read
+            && let Some(inner) = option_inner(&ty)
+        {
+            return Ok(Field { attrs, access: Access::ReadOpt, name, ty: inner });
+        }
         Ok(Field { attrs, access, name, ty })
+    }
+}
+
+/// `T` when `ty` is `Option<T>` (or a path ending in `Option<T>`).
+fn option_inner(ty: &Type) -> Option<Type> {
+    let Type::Path(path) = ty else { return None };
+    if path.qself.is_some() {
+        return None;
+    }
+    let last = path.path.segments.last()?;
+    if last.ident != "Option" {
+        return None;
+    }
+    let syn::PathArguments::AngleBracketed(args) = &last.arguments else { return None };
+    match args.args.first() {
+        Some(syn::GenericArgument::Type(inner)) if args.args.len() == 1 => Some(inner.clone()),
+        _ => None,
     }
 }
 
@@ -161,14 +178,11 @@ fn expand(def: InterfaceDef) -> syn::Result<TokenStream2> {
         let Field { attrs, access, name: key, ty } = f;
         let key_str = key.to_string();
         let access_tok = match access {
-            Access::In => quote!(#rt::Access::In),
-            Access::Opt => quote!(#rt::Access::Opt),
-            Access::Out => quote!(#rt::Access::Out),
-            Access::InOut => quote!(#rt::Access::InOut),
-            Access::Unset => quote!(#rt::Access::Unset),
-            Access::OptUnset => quote!(#rt::Access::OptUnset),
-            Access::OutUnset => quote!(#rt::Access::OutUnset),
-            Access::InOutUnset => quote!(#rt::Access::InOutUnset),
+            Access::Read => quote!(#rt::Access::Read),
+            Access::ReadOpt => quote!(#rt::Access::ReadOpt),
+            Access::Engraved => quote!(#rt::Access::Engraved),
+            Access::Tentative => quote!(#rt::Access::Tentative),
+            Access::Erased => quote!(#rt::Access::Erased),
         };
         specs.push(quote! {
             #rt::KeySpec {
@@ -235,6 +249,15 @@ fn expand(def: InterfaceDef) -> syn::Result<TokenStream2> {
                 self.map.get_or_insert_default::<#ty>(slot)
             }
         };
+        let doc_required = format!("The value of `{key_str}`, which the plan checks prove is there.");
+        let required = quote! {
+            #(#attrs)*
+            #[doc = #doc_required]
+            #[inline]
+            pub fn #key(&self) -> &#ty {
+                #rt::required::<#ty>(self.map, self.slots, #index, #key_str)
+            }
+        };
         let remover = quote! {
             #(#attrs)*
             #[doc = #doc_unset]
@@ -245,28 +268,13 @@ fn expand(def: InterfaceDef) -> syn::Result<TokenStream2> {
                 }
             }
         };
-        // Each access word is a set of four abilities.
-        let (read, set, change, remove) = match access {
-            Access::In | Access::Opt => (true, false, false, false),
-            Access::Out => (false, true, false, false),
-            Access::InOut => (true, true, true, false),
-            Access::Unset => (false, false, false, true),
-            Access::OptUnset => (true, false, false, true),
-            Access::OutUnset => (false, true, false, true),
-            Access::InOutUnset => (true, true, true, true),
-        };
-        if read {
-            methods.push(getter);
-        }
-        if set {
-            methods.push(setter);
-        }
-        if change {
-            methods.push(get_mut);
-            methods.push(or_default);
-        }
-        if remove {
-            methods.push(remover);
+        match access {
+            Access::Read => methods.push(required),
+            Access::ReadOpt => methods.push(getter),
+            Access::Engraved | Access::Tentative => {
+                methods.extend([getter, setter, get_mut, or_default]);
+            }
+            Access::Erased => methods.extend([getter, remover]),
         }
     }
 

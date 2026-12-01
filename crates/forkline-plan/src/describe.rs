@@ -67,8 +67,8 @@ pub struct NodeDescription {
 pub struct ContractKey {
     /// The key's name in the plan.
     pub key: String,
-    /// `in`, `opt`, `out`, `inout`, `unset`, `optunset`, `outunset` or
-    /// `inoutunset`.
+    /// `read`, `read_optional` (`read k: Option<T>`), `engraved`,
+    /// `tentative` or `erased`.
     pub access: &'static str,
     /// The value type, without module paths, e.g. `Vec<String>`.
     #[serde(rename = "type")]
@@ -100,11 +100,11 @@ pub struct KeyLineage {
     /// The value type, without module paths.
     #[serde(rename = "type")]
     pub type_name: String,
-    /// Nodes with `out`, `inout`, `outunset` or `inoutunset` access.
+    /// Nodes that declare it `engraved` or `tentative`.
     pub written_by: Vec<String>,
-    /// Nodes with `unset`, `optunset`, `outunset` or `inoutunset` access.
+    /// Nodes that declare it `erased`.
     pub removed_by: Vec<String>,
-    /// Nodes with `in`, `opt`, `inout`, `optunset` or `inoutunset` access.
+    /// Nodes that declare it `read`.
     pub read_by: Vec<String>,
 }
 
@@ -136,26 +136,9 @@ pub fn describe(plan: &CompiledPlan, options: DescribeOptions) -> PlanDescriptio
             });
             let me = node.name.to_string();
             match spec.access {
-                Access::Out => entry.written_by.push(me),
-                Access::InOut => {
-                    entry.written_by.push(me.clone());
-                    entry.read_by.push(me);
-                }
-                Access::Unset => entry.removed_by.push(me),
-                Access::OptUnset => {
-                    entry.read_by.push(me.clone());
-                    entry.removed_by.push(me);
-                }
-                Access::OutUnset => {
-                    entry.written_by.push(me.clone());
-                    entry.removed_by.push(me);
-                }
-                Access::InOutUnset => {
-                    entry.written_by.push(me.clone());
-                    entry.read_by.push(me.clone());
-                    entry.removed_by.push(me);
-                }
-                Access::In | Access::Opt => entry.read_by.push(me),
+                Access::Engraved | Access::Tentative => entry.written_by.push(me),
+                Access::Erased => entry.removed_by.push(me),
+                Access::Read | Access::ReadOpt => entry.read_by.push(me),
             }
             contract.push(ContractKey {
                 module_key: (key != spec.name).then_some(spec.name),
@@ -206,14 +189,11 @@ pub fn describe(plan: &CompiledPlan, options: DescribeOptions) -> PlanDescriptio
 
 fn access_name(access: Access) -> &'static str {
     match access {
-        Access::In => "in",
-        Access::Opt => "opt",
-        Access::Out => "out",
-        Access::InOut => "inout",
-        Access::Unset => "unset",
-        Access::OptUnset => "optunset",
-        Access::OutUnset => "outunset",
-        Access::InOutUnset => "inoutunset",
+        Access::Read => "read",
+        Access::ReadOpt => "read_optional",
+        Access::Engraved => "engraved",
+        Access::Tentative => "tentative",
+        Access::Erased => "erased",
     }
 }
 

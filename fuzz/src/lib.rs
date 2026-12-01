@@ -12,19 +12,19 @@ use serde::Deserialize;
 
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct DecIo { out a: String, out body: Bytes }
+    pub struct DecIo { tentative a: String, engraved body: Bytes }
 }
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct M1Io { in a: String, out b: i64 }
+    pub struct M1Io { read a: Option<String>, engraved b: i64 }
 }
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct M2Io { opt b: i64, inout c: String, unset a: String }
+    pub struct M2Io { read b: Option<i64>, tentative c: String, erased a: String }
 }
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct EncIo { opt a: String, opt b: i64, opt body: Bytes }
+    pub struct EncIo { read a: Option<String>, read b: Option<i64>, read body: Option<Bytes> }
 }
 
 macro_rules! simple {

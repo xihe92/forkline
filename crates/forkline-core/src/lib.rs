@@ -20,7 +20,10 @@ pub mod registry;
 pub mod reply;
 pub mod service;
 
-pub use contract::{Access, Empty, Interface, KeySpec, unkept_promise, unkept_promise_error};
+pub use contract::{
+    Access, Empty, Interface, KeySpec, missing_requirement, missing_requirement_error, unkept_promise,
+    unkept_promise_error,
+};
 pub use ctx::{Ctx, CtxParts, MAX_PLAN_DEPTH, PlanRunner, Protocol, RequestEnv, RequestId};
 pub use durations::{DURATION_BUCKETS, Durations, DurationsSnapshot};
 pub use error::{BuildError, ErrorKind, NodeError, PlanError};
@@ -58,5 +61,22 @@ pub mod __rt {
     #[inline]
     pub fn slot_at(slots: &[Slot], index: usize) -> Option<Slot> {
         slots.get(index).copied()
+    }
+
+    /// The value of a required key (`read k: T`). The engine checks every
+    /// required key is present before it calls a module, and the plan checks
+    /// prove it, so this only panics for a view bound by hand on a map that
+    /// lacks the key.
+    #[inline]
+    #[track_caller]
+    #[allow(clippy::panic)]
+    pub fn required<'m, T: 'static>(map: &'m RequestMap, slots: &[Slot], index: usize, key: &str) -> &'m T {
+        match slot_at(slots, index).and_then(|slot| map.get::<T>(slot)) {
+            Some(value) => value,
+            None => panic!(
+                "required key `{key}` is missing: the engine checks required keys before calling a module, so \
+                 this view was bound by hand on a map without it"
+            ),
+        }
     }
 }

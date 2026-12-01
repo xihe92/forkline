@@ -18,11 +18,11 @@ use serde::Deserialize;
 
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct BodyIo { out n: u64 }
+    pub struct BodyIo { engraved n: u64 }
 }
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct WorkIo { inout n: u64 }
+    pub struct WorkIo { tentative n: u64 }
 }
 
 /// Decodes the body as a number of milliseconds to block for, and blocks

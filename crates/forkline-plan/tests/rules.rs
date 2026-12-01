@@ -50,16 +50,16 @@ macro_rules! step {
         }
     };
 }
-step!(W0, W0Io { out k0 });
-step!(W1, W1Io { out k1 });
-step!(R0, R0Io { in k0 });
-step!(R1, R1Io { in k1 });
-step!(X0, X0Io { unset k0 });
+step!(W0, W0Io { engraved k0 });
+step!(W1, W1Io { engraved k1 });
+step!(R0, R0Io { read k0 });
+step!(R1, R1Io { read k1 });
+step!(X0, X0Io { erased k0 });
 step!(N, NIo {});
 
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct JoinW1Io { out k1: u32 }
+    pub struct JoinW1Io { engraved k1: u32 }
 }
 
 struct Dec;
@@ -71,7 +71,7 @@ impl Build for Dec {
 }
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct DecIo { out k0: u32 }
+    pub struct DecIo { engraved k0: u32 }
 }
 impl Decode for Dec {
     type Io<'a> = DecIo<'a>;
@@ -133,7 +133,7 @@ impl Join for JW1 {
 }
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct JoinR0Io { in k0: u32 }
+    pub struct JoinR0Io { read k0: u32 }
 }
 /// Reads `k0` in `on_path`.
 struct JR0;
@@ -172,7 +172,7 @@ impl Build for E {
 }
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct EIo { opt k0: u32 }
+    pub struct EIo { read k0: Option<u32> }
 }
 impl Encode for E {
     type Io<'a> = EIo<'a>;

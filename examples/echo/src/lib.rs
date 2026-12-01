@@ -14,22 +14,22 @@ use serde::Deserialize;
 forkline::interface! {
     /// The decoder's contract.
     pub struct BodyIo {
-        out payload: Bytes,
+        engraved payload: Bytes,
     }
 }
 
 forkline::interface! {
     /// The echo step's contract.
     pub struct EchoIo {
-        in  payload: Bytes,
-        out reply: Bytes,
+        read     payload: Bytes,
+        engraved reply:   Bytes,
     }
 }
 
 forkline::interface! {
     /// The encoder's contract.
     pub struct ReplyIo {
-        in reply: Bytes,
+        read reply: Bytes,
     }
 }
 
@@ -84,7 +84,7 @@ impl Module for Echo {
         if self.0.delay_ms > 0 {
             tokio::time::sleep(Duration::from_millis(self.0.delay_ms)).await;
         }
-        let payload = io.payload().cloned().unwrap_or_default();
+        let payload = io.payload().clone();
         if payload.is_empty() && self.0.reject_empty {
             return Err(NodeError::bad_request("empty body"));
         }
@@ -115,7 +115,7 @@ impl Build for ReplyEncoder {
 impl Encode for ReplyEncoder {
     type Io<'a> = ReplyIo<'a>;
     fn encode(&self, _cx: &Ctx, io: ReplyIo<'_>) -> Result<Reply, NodeError> {
-        Ok(Reply::ok(io.reply().cloned().unwrap_or_default()))
+        Ok(Reply::ok(io.reply().clone()))
     }
 }
 

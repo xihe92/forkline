@@ -21,20 +21,20 @@ interface! {
     #[forkline(crate = forkline_core)]
     /// `Write` writes only the keys a test configures, so none is promised.
     pub struct KeysOut {
-        outunset a: i64, outunset e: i64, outunset f: i64, outunset g: i64,
-        outunset k: i64, outunset m: i64, outunset n: i64, outunset p: i64,
+        tentative a: i64, tentative e: i64, tentative f: i64, tentative g: i64,
+        tentative k: i64, tentative m: i64, tentative n: i64, tentative p: i64,
     }
 }
 interface! {
     #[forkline(crate = forkline_core)]
     pub struct KeysIn {
-        opt a: i64, opt e: i64, opt f: i64, opt g: i64,
-        opt k: i64, opt m: i64, opt n: i64, opt p: i64,
+        read a: Option<i64>, read e: Option<i64>, read f: Option<i64>, read g: Option<i64>,
+        read k: Option<i64>, read m: Option<i64>, read n: Option<i64>, read p: Option<i64>,
     }
 }
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct SumIo { inout a: i64, inout joined: i64 }
+    pub struct SumIo { tentative a: i64, tentative joined: i64 }
 }
 
 #[derive(Deserialize, Default, Clone)]
@@ -104,7 +104,7 @@ impl Module for Write {
 
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct KeysGone { unset k: i64, unset m: i64, unset p: i64 }
+    pub struct KeysGone { erased k: i64, erased m: i64, erased p: i64 }
 }
 
 #[derive(Deserialize)]
@@ -1191,11 +1191,11 @@ impl Clone for Counted {
 
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct BigOut { out big: Counted, out k: i64 }
+    pub struct BigOut { engraved big: Counted, engraved k: i64 }
 }
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct BigInOut { inout big: Counted, out m: i64 }
+    pub struct BigInOut { tentative big: Counted, engraved m: i64 }
 }
 
 /// Decodes a 1 MB value under `big`.

@@ -17,7 +17,8 @@ use forkline_macros::interface;
 use forkline_plan::PlansFile;
 use serde::Deserialize;
 
-/// What `in price` readers saw: (node, present).
+/// The `read price` readers that ran: (node, true). A reader runs only when
+/// `price` is there, so a missing key shows as a reader that didn't run.
 static SEEN: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
 /// One request at a time, since they share `SEEN`.
 static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -40,11 +41,11 @@ macro_rules! unit {
 
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct PriceOut { out price: i64 }
+    pub struct PriceOut { engraved price: i64 }
 }
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct PriceIn { in price: i64 }
+    pub struct PriceIn { read price: i64 }
 }
 
 unit!(Dec);
@@ -110,7 +111,10 @@ impl Build for Reader {
 impl Module for Reader {
     type Io<'a> = PriceIn<'a>;
     async fn call(&self, _: &Ctx, io: PriceIn<'_>) -> Result<(), NodeError> {
-        saw(&self.0, io.price().is_some());
+        // A required read runs only when its key is there: the engine
+        // checks before calling the module.
+        let _: &i64 = io.price();
+        saw(&self.0, true);
         Ok(())
     }
 }
@@ -144,7 +148,7 @@ impl PartialJoin for Early {
 
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct PriceOpt { opt price: i64 }
+    pub struct PriceOpt { read price: Option<i64> }
 }
 
 // Replies with `price`, which may be absent.
@@ -161,8 +165,9 @@ unit!(ReadingJoin);
 impl Join for ReadingJoin {
     type Io<'a> = PriceIn<'a>;
     fn on_path(&self, _: &Ctx, path: &PriceIn<'_>, merged: PriceIn<'_>) -> Result<(), NodeError> {
-        saw("join path view", path.price().is_some());
-        saw("join merged view", merged.price().is_some());
+        let (_, _): (&i64, &i64) = (path.price(), merged.price());
+        saw("join path view", true);
+        saw("join merged view", true);
         Ok(())
     }
 }
@@ -171,7 +176,7 @@ unit!(EncPrice);
 impl Encode for EncPrice {
     type Io<'a> = PriceIn<'a>;
     fn encode(&self, _: &Ctx, io: PriceIn<'_>) -> Result<Reply, NodeError> {
-        Ok(Reply::ok(io.price().map_or_else(|| "price missing".to_owned(), |p| format!("price={p}"))))
+        Ok(Reply::ok(format!("price={}", io.price())))
     }
 }
 
@@ -256,7 +261,7 @@ async fn after_a_partial_join_a_key_one_path_writes_is_not_promised() {
                  j = { module = \"Early\" }";
     let e = checks_reject(links, &format!("{price}\nencode = {{ module = \"EncPrice\" }}"));
     assert!(e.contains("node `encode`: reads `price`"), "{e}");
-    // Read as `opt`, it runs, and the faster path wins.
+    // Read as an `Option`, it runs, and the faster path wins.
     let (status, body, _) = run("error", links, &format!("{price}\nencode = {{ module = \"EncMaybePrice\" }}")).await;
     assert_eq!((status, body.as_str()), (Status::Ok, "no price"));
 }
@@ -317,7 +322,7 @@ async fn a_module_that_declares_out_but_does_not_write_fails() {
     let nodes = "a = { module = \"Price\", config = { skip = true } }\nencode = { module = \"EncPrice\" }";
     let (status, body, _) = run("error", links, nodes).await;
     assert!(matches!(status, Status::Error(_)), "{status:?} {body}");
-    assert!(body.contains("declares `out price` but returned without it"), "{body}");
+    assert!(body.contains("declares `engraved price` but returned without it"), "{body}");
 }
 
 // `Done` cancels the paths on their way to the join, and only those: a path
@@ -344,5 +349,5 @@ async fn a_join_that_declares_out_but_does_not_write_fails() {
                  encode = { module = \"EncPrice\" }";
     let (status, body, _) = run("error", links, nodes).await;
     assert!(matches!(status, Status::Error(_)), "{status:?} {body}");
-    assert!(body.contains("declares `out price` but returned without it"), "{body}");
+    assert!(body.contains("declares `engraved price` but returned without it"), "{body}");
 }

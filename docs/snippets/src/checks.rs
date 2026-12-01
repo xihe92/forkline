@@ -11,21 +11,21 @@ use forkline::{
 forkline::interface! {
     /// Writes `price`.
     pub struct WritesPrice {
-        out price: i64,
+        engraved price: i64,
     }
 }
 
 forkline::interface! {
     /// May remove `price`.
     pub struct RemovesPrice {
-        unset price: i64,
+        erased price: i64,
     }
 }
 
 forkline::interface! {
     /// Reads `price`, which must be there.
     pub struct ReadsPrice {
-        in price: i64,
+        read price: i64,
     }
 }
 
@@ -52,7 +52,7 @@ pub struct WritePrice;
 /// May remove `price`.
 #[derive(Debug)]
 pub struct RemovePrice;
-/// Reads `price` as `in`.
+/// Reads `price`, which must be there.
 #[derive(Debug)]
 pub struct ReadPrice;
 /// A branch: runs one of its arms.
@@ -67,7 +67,7 @@ pub struct Merge;
 /// A partial join: may continue before every path arrives.
 #[derive(Debug)]
 pub struct FirstToArrive;
-/// A join that reads `price` as `in` in `on_path`.
+/// A join that reads `price`, which must be there, in `on_path`.
 #[derive(Debug)]
 pub struct MergeReadingPrice;
 /// The encode node.

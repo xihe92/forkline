@@ -487,7 +487,7 @@ fn check_positions(
     }
 }
 
-/// Every `in` key must be written upstream on every path that reaches the
+/// Every required key (`read k: T`) must be written upstream on every path that reaches the
 /// node, counting only what every request that gets there wrote. Where links
 /// meet, they are combined by what their nearest dominating node does: after
 /// a fork every path ran, so a key written on any of them counts; after a
@@ -535,7 +535,7 @@ fn check_data_flow(
             .collect()
     };
     let touches = keys_where(&|a| a.writes());
-    let removals = keys_where(&removes);
+    let removals = keys_where(&|a| a.removes());
     let data = Data {
         contract: &contract,
         slots: &slots,
@@ -552,11 +552,26 @@ fn check_data_flow(
     let (seen, left) = data.available(graph, &flow, &kind);
     for &i in &order {
         if i == graph.terminal {
+            // The terminal can run after a failure anywhere, so nothing is
+            // sure to be in the map: it may only read keys as `Option`.
+            for (spec, &slot) in contract(i).iter().zip(slots(i)) {
+                if spec.access.requires() {
+                    let key = keys.info(slot).map_or(spec.name, |k| &*k.name);
+                    diags.push(Diagnostic::node(
+                        name,
+                        &graph.names[i],
+                        format!(
+                            "reads `{key}`, but the terminal can run after a failure anywhere, so no key is sure to \
+                             be there (read it as an `Option`)"
+                        ),
+                    ));
+                }
+            }
             continue;
         }
         let is_join = kind(i) == Some(NodeKind::Join);
         for (spec, &slot) in contract(i).iter().zip(slots(i)) {
-            if spec.access != Access::In {
+            if !spec.access.requires() {
                 continue;
             }
             let Some(why) = data.misses(graph, &seen, &left, i, slot as usize) else {
@@ -575,34 +590,29 @@ fn check_data_flow(
                 (Verdict::Fine, _) => continue,
                 (Verdict::Fails { case, why }, false) => {
                     let why = if why.is_empty() { "nothing on the way writes it".to_owned() } else { why };
-                    format!("reads `{key}`, but when {case}, {why} (declare it `opt` if it may be absent)")
+                    format!("reads `{key}`, but when {case}, {why} (read it as an `Option` if it may be absent)")
                 }
                 (Verdict::Fails { case, why }, true) => format!(
                     "reads `{key}` in `on_path`, before the paths are merged, but when {case}, {why} (read it as \
-                     `opt`, or read it in a node after the join, which sees the merged map)"
+                     an `Option`, or read it in a node after the join, which sees the merged map)"
                 ),
                 (verdict, false) => {
                     let why = if why.is_empty() { why } else { format!(": {why}") };
                     format!(
-                        "reads `{key}`, but it is not written upstream on every path{why} ({}declare it `opt` if it \
-                         may be absent)",
+                        "reads `{key}`, but it is not written upstream on every path{why} ({}read it as an `Option` if \
+                         it may be absent)",
                         verdict.stopped(plan.choice_cases)
                     )
                 }
                 (verdict, true) => format!(
-                    "reads `{key}` in `on_path`, before the paths are merged, but {why} ({}read it as `opt`, or read \
-                     it in a node after the join, which sees the merged map)",
+                    "reads `{key}` in `on_path`, before the paths are merged, but {why} ({}read it as an `Option`, or \
+                     read it in a node after the join, which sees the merged map)",
                     verdict.stopped(plan.choice_cases)
                 ),
             };
             diags.push(Diagnostic::node(name, &graph.names[i], message));
         }
     }
-}
-
-/// Whether a node with this access may remove the key.
-fn removes(access: Access) -> bool {
-    matches!(access, Access::Unset | Access::OptUnset | Access::OutUnset | Access::InOutUnset)
 }
 
 /// What trying every choice found for one read.
@@ -683,7 +693,7 @@ impl Data<'_> {
             for (spec, &slot) in (self.contract)(i).iter().zip((self.slots)(i)) {
                 if spec.access.promises() {
                     available.insert(slot as usize);
-                } else if removes(spec.access) {
+                } else if spec.access.removes() {
                     // A node that may remove the key leaves nothing to rely on.
                     available.set(slot as usize, false);
                 }
@@ -693,7 +703,7 @@ impl Data<'_> {
         (seen, left)
     }
 
-    /// Why node `i`'s `in` read of `slot` may find nothing (empty when there
+    /// Why node `i`'s required read of `slot` may find nothing (empty when there
     /// is nothing more to say), or `None` when it is sure to find it. A join
     /// reads in `on_path`, before the merge, on each path's map and on the
     /// map where the paths parted.

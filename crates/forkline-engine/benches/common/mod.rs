@@ -14,15 +14,15 @@ use forkline_plan::PlansFile;
 
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct InIo { out payload: Bytes }
+    pub struct InIo { engraved payload: Bytes }
 }
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct StepIo { in payload: Bytes, inout count: u64 }
+    pub struct StepIo { read payload: Bytes, tentative count: u64 }
 }
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct OutIo { in payload: Bytes }
+    pub struct OutIo { read payload: Bytes }
 }
 
 pub struct In;
@@ -51,7 +51,7 @@ impl Build for Step {
 impl Module for Step {
     type Io<'a> = StepIo<'a>;
     async fn call(&self, _: &Ctx, mut io: StepIo<'_>) -> Result<(), NodeError> {
-        let len = io.payload().map_or(0, Bytes::len) as u64;
+        let len = io.payload().len() as u64;
         match io.count_mut() {
             Some(c) => *c += len,
             None => io.set_count(len),
@@ -99,7 +99,7 @@ impl Build for Out {
 impl Encode for Out {
     type Io<'a> = OutIo<'a>;
     fn encode(&self, _: &Ctx, io: OutIo<'_>) -> Result<Reply, NodeError> {
-        Ok(Reply::ok(io.payload().cloned().unwrap_or_default()))
+        Ok(Reply::ok(io.payload().clone()))
     }
 }
 

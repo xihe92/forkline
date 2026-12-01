@@ -20,15 +20,15 @@ use tower::ServiceExt;
 
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct BodyIo { out payload: Bytes }
+    pub struct BodyIo { engraved payload: Bytes }
 }
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct TextIo { inout text: String, in payload: Bytes }
+    pub struct TextIo { tentative text: String, read payload: Bytes }
 }
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct OutIo { in text: String }
+    pub struct OutIo { read text: Option<String> }
 }
 
 struct BodyDecoder;
@@ -75,7 +75,7 @@ impl Module for Append {
             return Err(NodeError::msg("append failed on purpose"));
         }
         if io.text().is_none() {
-            let seed = String::from_utf8_lossy(io.payload().map_or(&[][..], |b| b.as_ref())).into_owned();
+            let seed = String::from_utf8_lossy(io.payload()).into_owned();
             io.set_text(seed);
         }
         if let Some(text) = io.text_mut() {

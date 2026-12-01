@@ -16,7 +16,7 @@ use serde::Deserialize;
 
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct LookupIo { in sku: String, out result_text: String }
+    pub struct LookupIo { read sku: String, engraved result_text: String }
 }
 
 #[derive(Deserialize)]
@@ -39,7 +39,7 @@ impl Build for Lookup {
 impl Module for Lookup {
     type Io<'a> = LookupIo<'a>;
     async fn call(&self, cx: &Ctx, mut io: LookupIo<'_>) -> Result<(), NodeError> {
-        let sku = io.sku().cloned().ok_or_else(|| NodeError::bad_request("no sku"))?;
+        let sku = io.sku().clone();
         let text = self.client.get(cx, format!("/price/{sku}")).await?.text()?;
         io.set_result_text(text);
         Ok(())
@@ -81,6 +81,19 @@ async fn a_module_with_a_mock_service() {
 }
 
 #[tokio::test]
+async fn a_required_key_the_test_leaves_out_is_reported_not_read() {
+    // `Lookup` reads `sku` as required. The engine never calls it without
+    // `sku`, so neither does the harness: it names the missing key.
+    let services = ServiceRegistry::new().with("prices", mock(0));
+    let err = Harness::<Lookup>::from_config("service = \"prices\"", services).unwrap().run_module().await.unwrap_err();
+    assert!(matches!(&err, TestError::Missing { key } if key == "sku"), "{err:?}");
+    assert_eq!(
+        err.to_string(),
+        "reads `sku`, which the test didn't give; add it with `input` (for a join, `fork_base` or `path`)"
+    );
+}
+
+#[tokio::test]
 async fn a_missing_service_fails_at_build() {
     let err = Harness::<Lookup>::from_config("service = \"nope\"", ServiceRegistry::new()).unwrap_err();
     assert_eq!(err.to_string(), "build failed: service `nope` is not registered");
@@ -116,7 +129,7 @@ async fn wrong_input_types_are_reported() {
 
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct SumIo { inout a: i64, inout joined: i64 }
+    pub struct SumIo { tentative a: i64, tentative joined: i64 }
 }
 
 /// Adds up `a` over the paths and counts them in `joined`.
@@ -196,11 +209,11 @@ fn a_partial_join_that_is_done_ignores_later_paths() {
 
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct BodyIo { out body: Bytes }
+    pub struct BodyIo { engraved body: Bytes }
 }
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct WantIo { in want: String }
+    pub struct WantIo { read want: String }
 }
 
 struct Dec;
@@ -228,8 +241,8 @@ impl Build for Pick {
 impl Branch for Pick {
     type Io<'a> = WantIo<'a>;
     fn choose(&self, _: &Ctx, io: WantIo<'_>) -> Result<&'static str, NodeError> {
-        match io.want().map(String::as_str) {
-            Some("express") => Ok("express"),
+        match io.want().as_str() {
+            "express" => Ok("express"),
             _ => Ok("standard"),
         }
     }

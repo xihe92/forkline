@@ -13,8 +13,8 @@
 //!
 //! forkline::interface! {
 //!     pub struct GreetIo {
-//!         in  name: String,
-//!         out greeting: String,
+//!         read     name:     String,
+//!         engraved greeting: String,
 //!     }
 //! }
 //!
@@ -30,7 +30,7 @@
 //! impl Module for Greet {
 //!     type Io<'a> = GreetIo<'a>;
 //!     async fn call(&self, _cx: &Ctx, mut io: GreetIo<'_>) -> Result<(), NodeError> {
-//!         let name = io.name().cloned().unwrap_or_default();
+//!         let name = io.name();
 //!         io.set_greeting(format!("hello, {name}"));
 //!         Ok(())
 //!     }
@@ -44,7 +44,7 @@
 //! use forkline::{Build, BuildError, Ctx, Join, NoConfig, NodeError};
 //!
 //! forkline::interface! {
-//!     pub struct TotalIo { out total: i64 }
+//!     pub struct TotalIo { engraved total: i64 }
 //! }
 //!
 //! struct Sum;

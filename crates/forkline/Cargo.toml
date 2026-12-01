@@ -17,6 +17,8 @@ forkline-plan.workspace = true
 [dev-dependencies]
 bytes.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
+tokio-util.workspace = true
+tracing.workspace = true
 trybuild.workspace = true
 
 [lints]

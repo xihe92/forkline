@@ -134,17 +134,17 @@ impl std::str::FromStr for Mode {
 
 forkline::interface! {
     /// The parsed request.
-    pub struct ParseIo { out event: Event }
+    pub struct ParseIo { engraved event: Event }
 }
 
 forkline::interface! {
     /// Publish reads the event and records where it landed.
-    pub struct PublishIo { in event: Event, out delivery: Delivery }
+    pub struct PublishIo { read event: Event, engraved delivery: Delivery }
 }
 
 forkline::interface! {
     /// The reply reads the delivery.
-    pub struct ReplyIo { in delivery: Delivery }
+    pub struct ReplyIo { read delivery: Delivery }
 }
 
 fn bad(message: &str) -> NodeError {
@@ -282,7 +282,7 @@ impl Build for Publish {
 impl Module for Publish {
     type Io<'a> = PublishIo<'a>;
     async fn call(&self, _cx: &Ctx, mut io: PublishIo<'_>) -> Result<(), NodeError> {
-        let event = io.event().ok_or_else(|| NodeError::internal("no event"))?;
+        let event = io.event();
         let payload = serde_json::to_vec(event)?;
         let key = event.user_id.to_string();
         let index = (event.user_id % self.kafka.producers.len() as u64) as usize;
@@ -338,7 +338,7 @@ const JSON: HeaderValue = HeaderValue::from_static("application/json");
 impl Encode for JsonReply {
     type Io<'a> = ReplyIo<'a>;
     fn encode(&self, _cx: &Ctx, io: ReplyIo<'_>) -> Result<Reply, NodeError> {
-        let delivery = io.delivery().ok_or_else(|| NodeError::internal("no delivery"))?;
+        let delivery = io.delivery();
         Ok(Reply::ok(serde_json::to_vec(delivery)?).with_header(CONTENT_TYPE, JSON))
     }
 }
@@ -383,12 +383,12 @@ pub struct Stats {
 
 forkline::interface! {
     /// The stats snapshot.
-    pub struct StatsIo { out stats: Stats }
+    pub struct StatsIo { engraved stats: Stats }
 }
 
 forkline::interface! {
     /// The stats reply reads the snapshot.
-    pub struct StatsReplyIo { in stats: Stats }
+    pub struct StatsReplyIo { read stats: Stats }
 }
 
 /// Which Kafka service to report on.
@@ -448,7 +448,7 @@ impl Build for StatsReply {
 impl Encode for StatsReply {
     type Io<'a> = StatsReplyIo<'a>;
     fn encode(&self, _cx: &Ctx, io: StatsReplyIo<'_>) -> Result<Reply, NodeError> {
-        let stats = io.stats().ok_or_else(|| NodeError::internal("no stats"))?;
+        let stats = io.stats();
         Ok(Reply::ok(serde_json::to_vec(stats)?).with_header(CONTENT_TYPE, JSON))
     }
 }

@@ -1,5 +1,5 @@
-error: expected `in`, `opt`, `out`, `inout`, `unset`, `optunset`, `outunset` or `inoutunset` before the key name
+error: expected `read`, `engraved`, `tentative` or `erased` before the key name
  --> tests/ui/bad_access.rs:2:21
   |
-2 |     pub struct Io { read name: String }
-  |                     ^^^^
+2 |     pub struct Io { write name: String }
+  |                     ^^^^^

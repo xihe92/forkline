@@ -19,15 +19,15 @@ use tokio::time::Instant;
 
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct BodyIo { out body: Bytes }
+    pub struct BodyIo { engraved body: Bytes }
 }
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct ReplyIo { in body: Bytes, out reply: Bytes }
+    pub struct ReplyIo { read body: Bytes, engraved reply: Bytes }
 }
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct OutIo { in reply: Bytes }
+    pub struct OutIo { read reply: Bytes }
 }
 
 struct Dec;
@@ -65,7 +65,7 @@ impl Module for Call {
     type Io<'a> = ReplyIo<'a>;
     async fn call(&self, cx: &Ctx, mut io: ReplyIo<'_>) -> Result<(), NodeError> {
         tokio::time::sleep(Duration::from_millis(self.0.delay_ms)).await;
-        let body = io.body().cloned().unwrap_or_default();
+        let body = io.body().clone();
         let out = if self.0.plan.is_empty() {
             Bytes::from(format!("{}{}", self.0.prefix, String::from_utf8_lossy(&body)))
         } else {
@@ -87,7 +87,7 @@ impl Build for Enc {
 impl Encode for Enc {
     type Io<'a> = OutIo<'a>;
     fn encode(&self, _: &Ctx, io: OutIo<'_>) -> Result<Reply, NodeError> {
-        Ok(Reply::ok(io.reply().cloned().unwrap_or_default()))
+        Ok(Reply::ok(io.reply().clone()))
     }
 }
 
@@ -125,7 +125,7 @@ impl Module for Greet {
     async fn call(&self, cx: &Ctx, mut io: ReplyIo<'_>) -> Result<(), NodeError> {
         // Request-time lookup works too.
         let again = cx.service::<Greeting>("greeting")?;
-        let body = String::from_utf8_lossy(io.body().map_or(&[][..], |b| b.as_ref())).into_owned();
+        let body = String::from_utf8_lossy(io.body()).into_owned();
         io.set_reply(Bytes::from(format!("{} {} ({})", self.0.0, body, again.0)));
         Ok(())
     }

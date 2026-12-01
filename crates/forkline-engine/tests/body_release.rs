@@ -31,15 +31,15 @@ impl Drop for Tracked {
 
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct LenIo { out len: u64 }
+    pub struct LenIo { engraved len: u64 }
 }
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct SeenIo { in len: u64, out freed: bool }
+    pub struct SeenIo { read len: u64, engraved freed: bool }
 }
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct ReplyIo { in len: u64, in freed: bool }
+    pub struct ReplyIo { read len: u64, read freed: bool }
 }
 
 /// Keeps only the body's length, not the body.
@@ -84,7 +84,7 @@ impl Build for Encoder {
 impl Encode for Encoder {
     type Io<'a> = ReplyIo<'a>;
     fn encode(&self, _: &Ctx, io: ReplyIo<'_>) -> Result<Reply, NodeError> {
-        Ok(Reply::ok(format!("{} {}", io.len().copied().unwrap_or(0), io.freed().copied().unwrap_or(false))))
+        Ok(Reply::ok(format!("{} {}", io.len(), io.freed())))
     }
 }
 

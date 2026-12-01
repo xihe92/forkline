@@ -194,7 +194,7 @@ async fn segment(
             plan.slow.check(took, &plan, id);
         }
         plan.metrics.node(id, took);
-        // `out` and `inout` keys are a promise the plan checks rely on
+        // `engraved` keys are a promise the plan checks rely on
         // downstream. (Nothing comes after the encode node.)
         if matches!(step, Ok(Step::Next | Step::Labels(_)))
             && let Some(spec) = plan.unkept_promise(id, &map)

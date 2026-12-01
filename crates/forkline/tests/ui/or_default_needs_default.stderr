@@ -9,7 +9,7 @@ note: required by a bound in `Io::<'__fl>::value_or_default`
    |
  4 | / forkline::interface! {
  5 | |     pub struct Io {
- 6 | |         inout value: NoDefault,
+ 6 | |         tentative value: NoDefault,
  7 | |     }
  8 | | }
    | |_^ required by this bound in `Io::<'__fl>::value_or_default`

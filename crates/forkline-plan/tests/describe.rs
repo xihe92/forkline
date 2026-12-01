@@ -11,15 +11,15 @@ use forkline_plan::{DescribeOptions, PlansFile, compile_with, describe};
 
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct DecodeIo { out body: Bytes }
+    pub struct DecodeIo { engraved body: Bytes }
 }
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct PriceIo { in body: Bytes, out price: Vec<u64> }
+    pub struct PriceIo { read body: Bytes, engraved price: Vec<u64> }
 }
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct ReplyIo { opt price: Vec<u64>, unset body: Bytes }
+    pub struct ReplyIo { read price: Option<Vec<u64>>, erased body: Bytes }
 }
 
 struct Dec;
@@ -142,7 +142,7 @@ fn a_plan_is_described_with_contracts_lineage_and_what_it_uses() {
     assert_eq!(price.pools, ["pricing"]);
     assert_eq!(price.config, None, "config tables are left out by default");
     let total = price.contract.iter().find(|k| k.key == "total").unwrap();
-    assert_eq!((total.access, total.type_name.as_str()), ("out", "Vec<u64>"));
+    assert_eq!((total.access, total.type_name.as_str()), ("engraved", "Vec<u64>"));
     assert_eq!(total.type_path, "alloc::vec::Vec<u64>");
     assert_eq!(total.module_key, Some("price"), "renamed keys name the module's own key");
     assert!(price.contract.iter().find(|k| k.key == "body").unwrap().module_key.is_none());

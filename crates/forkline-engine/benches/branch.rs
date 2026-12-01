@@ -22,15 +22,15 @@ use serde::Deserialize;
 
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct SeedIo { out big: Vec<u8> }
+    pub struct SeedIo { tentative big: Vec<u8> }
 }
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct GrowIo { inout big: Vec<u8> }
+    pub struct GrowIo { tentative big: Vec<u8> }
 }
 interface! {
     #[forkline(crate = forkline_core)]
-    pub struct LenIo { in big: Vec<u8> }
+    pub struct LenIo { read big: Option<Vec<u8>> }
 }
 
 #[derive(Deserialize)]

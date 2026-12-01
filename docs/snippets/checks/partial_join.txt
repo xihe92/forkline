@@ -1,1 +1,1 @@
-error: plan `partial_join`, node `total`: reads `price`, but it is not written upstream on every path: the path through `stock` may not have it (declare it `opt` if it may be absent)
+error: plan `partial_join`, node `total`: reads `price`, but it is not written upstream on every path: the path through `stock` may not have it (read it as an `Option` if it may be absent)

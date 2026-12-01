@@ -1,1 +1,1 @@
-error: plan `join_reads`, node `merge`: reads `price` in `on_path`, before the paths are merged, but the path through `stock` doesn't have it (read it as `opt`, or read it in a node after the join, which sees the merged map)
+error: plan `join_reads`, node `merge`: reads `price` in `on_path`, before the paths are merged, but the path through `stock` doesn't have it (read it as an `Option`, or read it in a node after the join, which sees the merged map)

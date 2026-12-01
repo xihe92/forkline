@@ -13,29 +13,29 @@ use serde::Deserialize;
 interface! {
     #[forkline(crate = forkline_core)]
     pub struct DecodeIo {
-        out payload: Bytes,
+        engraved payload: Bytes,
     }
 }
 
 interface! {
     #[forkline(crate = forkline_core)]
     pub struct WorkIo {
-        in payload: Bytes,
-        out result_text: String,
+        read payload: Bytes,
+        engraved result_text: String,
     }
 }
 
 interface! {
     #[forkline(crate = forkline_core)]
     pub struct NumberIo {
-        out result_text: i64,
+        engraved result_text: i64,
     }
 }
 
 interface! {
     #[forkline(crate = forkline_core)]
     pub struct EncodeIo {
-        in result_text: String,
+        read result_text: String,
     }
 }
 
@@ -106,7 +106,7 @@ impl Build for Enc {
 impl Encode for Enc {
     type Io<'a> = EncodeIo<'a>;
     fn encode(&self, _: &Ctx, io: EncodeIo<'_>) -> Result<Reply, NodeError> {
-        Ok(Reply::ok(io.result_text().cloned().unwrap_or_default()))
+        Ok(Reply::ok(io.result_text().clone()))
     }
 }
 
@@ -121,6 +121,46 @@ impl Terminal for Err0 {
     type Io<'a> = forkline_core::Empty<'a>;
     fn respond(&self, _: &Ctx, _: Self::Io<'_>, e: &PlanError) -> Result<Reply, NodeError> {
         Ok(Reply::error(e.kind, e.to_string()))
+    }
+}
+
+interface! {
+    #[forkline(crate = forkline_core)]
+    pub struct ErrorNeedsIo { read result_text: String }
+}
+interface! {
+    #[forkline(crate = forkline_core)]
+    pub struct ErrorMayIo { read result_text: Option<String> }
+}
+
+/// A terminal that requires `result_text`: rejected, since it can run
+/// after a failure anywhere.
+struct ErrNeeds;
+impl Build for ErrNeeds {
+    type Config = NoConfig;
+    fn build(_: NoConfig) -> Result<Self, BuildError> {
+        Ok(ErrNeeds)
+    }
+}
+impl Terminal for ErrNeeds {
+    type Io<'a> = ErrorNeedsIo<'a>;
+    fn respond(&self, _: &Ctx, io: Self::Io<'_>, _: &PlanError) -> Result<Reply, NodeError> {
+        Ok(Reply::ok(io.result_text().clone()))
+    }
+}
+
+/// A terminal that reads `result_text` if it is there.
+struct ErrMay;
+impl Build for ErrMay {
+    type Config = NoConfig;
+    fn build(_: NoConfig) -> Result<Self, BuildError> {
+        Ok(ErrMay)
+    }
+}
+impl Terminal for ErrMay {
+    type Io<'a> = ErrorMayIo<'a>;
+    fn respond(&self, _: &Ctx, io: Self::Io<'_>, _: &PlanError) -> Result<Reply, NodeError> {
+        Ok(Reply::ok(io.result_text().cloned().unwrap_or_default()))
     }
 }
 
@@ -428,14 +468,14 @@ fn duplicate_registration_fails() {
 interface! {
     #[forkline(crate = forkline_core)]
     pub struct ReadsIo {
-        in result_text: String,
+        read result_text: String,
     }
 }
 
 interface! {
     #[forkline(crate = forkline_core)]
     pub struct UnsetIo {
-        unset result_text: String,
+        erased result_text: String,
     }
 }
 
@@ -456,7 +496,7 @@ impl Module for Reads {
 interface! {
     #[forkline(crate = forkline_core)]
     pub struct FoldIo {
-        optunset result_text: String,
+        erased result_text: String,
     }
 }
 
@@ -495,7 +535,7 @@ impl Module for Clear {
 interface! {
     #[forkline(crate = forkline_core)]
     pub struct JoinReadsIo {
-        in result_text: String,
+        read result_text: String,
     }
 }
 
@@ -546,6 +586,8 @@ fn flow_registry() -> Registry {
         .partial_join::<First>("First")
         .encode::<Enc>("Enc")
         .terminal::<Err0>("Err")
+        .terminal::<ErrNeeds>("ErrNeeds")
+        .terminal::<ErrMay>("ErrMay")
         .build()
         .unwrap()
 }
@@ -572,6 +614,29 @@ fn flow_errors_with(links: &str, nodes: &str, settings: &str) -> Vec<String> {
 }
 
 #[test]
+fn the_terminal_may_only_read_keys_as_option() {
+    // Even with `result_text` written before every node, the terminal can
+    // run after a failure at `decode`, before anything is written.
+    let plan = |terminal: &str| {
+        format!(
+            "[plans.p]\nroot = \"decode\"\nterminal = \"error\"\nlinks = [\"decode -> w\", \"w -> encode\"]\n\
+             [plans.p.nodes]\ndecode = {{ module = \"Dec\" }}\nw = {{ module = \"Work\" }}\n\
+             encode = {{ module = \"Enc\" }}\nerror = {{ module = \"{terminal}\" }}\n"
+        )
+    };
+    let errors = |text: String| match compile_all(&PlansFile::from_toml_str(&text).unwrap(), &flow_registry()) {
+        Ok(_) => Vec::new(),
+        Err(d) => d.iter().map(ToString::to_string).collect::<Vec<_>>(),
+    };
+    assert_eq!(
+        errors(plan("ErrNeeds")),
+        ["plan `p`, node `error`: reads `result_text`, but the terminal can run after a failure anywhere, so no key \
+          is sure to be there (read it as an `Option`)"]
+    );
+    assert!(errors(plan("ErrMay")).is_empty());
+}
+
+#[test]
 fn reads_need_an_upstream_write() {
     // `encode` reads result_text, but nothing writes it.
     let e = flow_errors(r#""decode -> encode""#, "");
@@ -579,7 +644,7 @@ fn reads_need_an_upstream_write() {
         e,
         vec![
             "plan `p`, node `encode`: reads `result_text`, but it is not written upstream on every path \
-             (declare it `opt` if it may be absent)"
+             (read it as an `Option` if it may be absent)"
         ]
     );
     // Written upstream: fine.
@@ -599,7 +664,7 @@ fn an_unset_removes_a_key_from_what_is_available() {
 interface! {
     #[forkline(crate = forkline_core)]
     pub struct MaybeIo {
-        outunset result_text: String,
+        erased result_text: String,
     }
 }
 
@@ -633,7 +698,7 @@ impl MultiBranch for Both {
     }
 }
 
-/// Writes `result_text` or removes it.
+/// Removes `result_text`.
 struct Maybe;
 impl Build for Maybe {
     type Config = NoConfig;
@@ -674,7 +739,7 @@ fn after_a_branch_a_key_must_be_written_on_every_arm() {
     assert_eq!(
         e,
         ["plan `p`, node `encode`: reads `result_text`, but when `route` picks `y`, nothing on the way writes it \
-          (declare it `opt` if it may be absent)"],
+          (read it as an `Option` if it may be absent)"],
         "{e:?}"
     );
     // Both arms write it: fine.
@@ -925,7 +990,7 @@ fn a_branch_whose_arms_reach_a_read_through_two_joins_is_tried_arm_by_arm() {
     assert_eq!(
         e,
         ["plan `p`, node `encode`: reads `result_text`, but when `route` picks `y`, the path through `exp` may not \
-          have it (declare it `opt` if it may be absent)"]
+          have it (read it as an `Option` if it may be absent)"]
     );
 }
 
@@ -938,7 +1003,7 @@ fn a_rejected_read_names_the_multibranch_arms_it_was_tried_with() {
     assert_eq!(
         e,
         ["plan `p`, node `encode`: reads `result_text`, but when `mb` picks only `y`, nothing on the way writes it \
-          (declare it `opt` if it may be absent)"]
+          (read it as an `Option` if it may be absent)"]
     );
     // Under "drop", both arms writing it lose it when both are chosen.
     let e = flow_errors_on(links, &nodes.replace("v = { module = \"Noop\" }", "v = { module = \"Work\" }"), "drop");
@@ -958,7 +1023,7 @@ fn a_choice_a_case_has_made_unreachable_is_not_tried() {
     assert_eq!(
         e,
         ["plan `p`, node `encode`: reads `result_text`, but when `a` picks `y`, nothing on the way writes it \
-          (declare it `opt` if it may be absent)"]
+          (read it as an `Option` if it may be absent)"]
     );
 }
 
@@ -1033,7 +1098,7 @@ fn choice_cases_caps_the_cases_tried_for_one_read() {
         e,
         ["plan `p`, node `encode`: reads `result_text`, but it is not written upstream on every path: the path \
           through `j` may not have it (stopped after `choice_cases` = 1 cases of branch choices; raise it, or \
-          declare it `opt` if it may be absent)"]
+          read it as an `Option` if it may be absent)"]
     );
     assert!(flow_errors_with(CROSSED, &nodes, "choice_cases = 2").is_empty());
     // 0 turns the cases off: the quick rules alone decide.
@@ -1041,7 +1106,7 @@ fn choice_cases_caps_the_cases_tried_for_one_read() {
     assert_eq!(
         e,
         ["plan `p`, node `encode`: reads `result_text`, but it is not written upstream on every path: the path \
-          through `j` may not have it (declare it `opt` if it may be absent)"]
+          through `j` may not have it (read it as an `Option` if it may be absent)"]
     );
 }
 

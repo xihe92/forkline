@@ -239,6 +239,15 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub mod erased {
     use super::*;
 
+    /// Fails when a key the view requires (`read k: T`) is missing, so its
+    /// getter never finds it absent.
+    fn requirements<'a, I: Interface<'a>>(map: &RequestMap, slots: &[Slot]) -> Result<(), NodeError> {
+        match crate::contract::missing_requirement(I::CONTRACT, map, slots) {
+            Some(spec) => Err(crate::contract::missing_requirement_error(spec)),
+            None => Ok(()),
+        }
+    }
+
     /// Object-safe [`Decode`].
     pub trait DynDecode: Send + Sync {
         /// See [`Decode::decode`].
@@ -247,6 +256,7 @@ pub mod erased {
 
     impl<T: Decode> DynDecode for T {
         fn dyn_decode(&self, cx: &Ctx, body: &Bytes, map: &mut RequestMap, slots: &[Slot]) -> Result<(), NodeError> {
+            requirements::<T::Io<'_>>(map, slots)?;
             Decode::decode(self, cx, body, T::Io::bind(map, slots))
         }
     }
@@ -269,6 +279,9 @@ pub mod erased {
             map: &'a mut RequestMap,
             slots: &'a [Slot],
         ) -> BoxFuture<'a, Result<(), NodeError>> {
+            if let Err(e) = requirements::<T::Io<'a>>(map, slots) {
+                return Box::pin(std::future::ready(Err(e)));
+            }
             let io = <T::Io<'a> as Interface<'a>>::bind(map, slots);
             Box::pin(Module::call(self, cx, io))
         }
@@ -282,6 +295,7 @@ pub mod erased {
 
     impl<T: Branch> DynBranch for T {
         fn dyn_choose(&self, cx: &Ctx, map: &mut RequestMap, slots: &[Slot]) -> Result<&'static str, NodeError> {
+            requirements::<T::Io<'_>>(map, slots)?;
             Branch::choose(self, cx, T::Io::bind(map, slots))
         }
     }
@@ -294,6 +308,7 @@ pub mod erased {
 
     impl<T: MultiBranch> DynMultiBranch for T {
         fn dyn_choose(&self, cx: &Ctx, map: &mut RequestMap, slots: &[Slot]) -> Result<Vec<&'static str>, NodeError> {
+            requirements::<T::Io<'_>>(map, slots)?;
             MultiBranch::choose(self, cx, T::Io::bind(map, slots))
         }
     }
@@ -330,6 +345,8 @@ pub mod erased {
             merged: &mut RequestMap,
             slots: &[Slot],
         ) -> Result<JoinStep, NodeError> {
+            requirements::<T::Io<'_>>(path, slots)?;
+            requirements::<T::Io<'_>>(merged, slots)?;
             Join::on_path(&self.0, cx, &T::Io::bind(path, slots), T::Io::bind(merged, slots)).map(|()| JoinStep::Wait)
         }
 
@@ -355,6 +372,8 @@ pub mod erased {
             merged: &mut RequestMap,
             slots: &[Slot],
         ) -> Result<JoinStep, NodeError> {
+            requirements::<T::Io<'_>>(path, slots)?;
+            requirements::<T::Io<'_>>(merged, slots)?;
             PartialJoin::on_path(&self.0, cx, &T::Io::bind(path, slots), T::Io::bind(merged, slots))
         }
 
@@ -371,6 +390,7 @@ pub mod erased {
 
     impl<T: Encode> DynEncode for T {
         fn dyn_encode(&self, cx: &Ctx, map: &mut RequestMap, slots: &[Slot]) -> Result<Reply, NodeError> {
+            requirements::<T::Io<'_>>(map, slots)?;
             Encode::encode(self, cx, T::Io::bind(map, slots))
         }
     }
@@ -395,6 +415,7 @@ pub mod erased {
             slots: &[Slot],
             error: &PlanError,
         ) -> Result<Reply, NodeError> {
+            requirements::<T::Io<'_>>(map, slots)?;
             Terminal::respond(self, cx, T::Io::bind(map, slots), error)
         }
     }

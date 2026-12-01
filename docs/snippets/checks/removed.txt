@@ -1,1 +1,1 @@
-error: plan `removed`, node `total`: reads `price`, but it is not written upstream on every path: `clear` may remove it (declare it `opt` if it may be absent)
+error: plan `removed`, node `total`: reads `price`, but it is not written upstream on every path: `clear` may remove it (read it as an `Option` if it may be absent)
