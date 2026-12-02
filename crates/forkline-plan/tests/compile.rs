@@ -1270,6 +1270,20 @@ fn a_value_goes_round_the_engraving_through_a_join_that_may_continue_without_it(
 }
 
 #[test]
+fn a_partial_join_passes_on_one_value_whichever_paths_it_continues_with() {
+    // `f` continues with `j1`'s path, carrying `d`'s value, or with `s`'s,
+    // carrying the engraved one. Both links into `j3` come from `f`, one
+    // through `j2`, so they bring the same value: nothing clashes.
+    let e = flow_errors(
+        r#""decode -> d", "decode -> a", "d -> j1", "a -> j1", "j1 -> s", "j1 -> f", "s -> f", "a -> b",
+           "b -> j2", "f -> j2", "f -> j3", "j2 -> j3", "j3 -> encode""#,
+        "d = { module = \"Draft\" }\na = { module = \"Noop\" }\nj1 = { module = \"J\" }\ns = { module = \"Work\" }\n\
+         f = { module = \"First\" }\nb = { module = \"Noop\" }\nj2 = { module = \"J\" }\nj3 = { module = \"J\" }",
+    );
+    assert!(!e.iter().any(|m| m.contains("engrave")), "{e:?}");
+}
+
+#[test]
 fn a_value_written_before_the_paths_part_is_no_change_where_they_meet() {
     // `d`'s value is in the map at `f`, where the paths part, so the path
     // through `x` brings no change to `j`: only `e`'s engraving does.

@@ -656,10 +656,13 @@ fn check_written_once<'s>(
                 let verdict = match cap {
                     0 => Verdict::Off,
                     cap => {
-                        each_case(graph, order, kind, &|case| case.leading_to_any(&around), cap, &mut |case, kind| {
+                        // A case fixes which paths each partial join continues
+                        // with, so it merges them like any join.
+                        let focus = |case: &PlanGraph| case.leading_to_any(&around);
+                        each_case(graph, order, kind, Some(partial), &focus, cap, &mut |case, kind| {
                             let case_flow = Flow::new(case, order);
                             let case_kinds: Vec<Option<NodeKind>> = (0..n).map(kind).collect();
-                            clash(case, &case_flow, &flow.idom, order, &case_kinds, partial, e, w)
+                            clash(case, &case_flow, &flow.idom, order, &case_kinds, &|_| false, e, w)
                                 .map(|_| String::new())
                         })
                     }
@@ -881,7 +884,7 @@ impl Data<'_> {
     /// When every choice before `i` is fixed, the rules above are checked on
     /// what is left. At most `cap` cases are tried.
     fn every_choice(&self, graph: &PlanGraph, i: usize, slot: usize, cap: usize) -> Verdict {
-        each_case(graph, self.order, self.kind, &|case| case.leading_to(i), cap, &mut |case, kind| {
+        each_case(graph, self.order, self.kind, None, &|case| case.leading_to(i), cap, &mut |case, kind| {
             if !case.leading_to(i).contains(i) {
                 return None; // `i` doesn't run in this case
             }
@@ -900,10 +903,15 @@ impl Data<'_> {
 /// order, and only those that still run and still lead to `focus`. When
 /// every such choice is fixed, `judge` says why the case fails, if it does.
 /// At most `cap` cases are tried.
+///
+/// With `partial`, the partial joins it names are choices too: which of the
+/// paths that arrive one continues with, any set of them but none. A case
+/// keeps the links from those, and the join merges them like any join.
 fn each_case(
     graph: &PlanGraph,
     order: &[usize],
     kind: &dyn Fn(usize) -> Option<NodeKind>,
+    partial: Option<&dyn Fn(usize) -> bool>,
     focus: &dyn Fn(&PlanGraph) -> FixedBitSet,
     cap: usize,
     judge: &mut Judge<'_>,
@@ -914,7 +922,7 @@ fn each_case(
         picks: Vec::new(),
         count: 0,
     };
-    next_case(graph, order, kind, focus, cap, judge, &mut state)
+    next_case(graph, order, kind, partial, focus, cap, judge, &mut state)
 }
 
 /// Why a case fails, given what it leaves of the plan and each node's kind
@@ -934,6 +942,7 @@ fn next_case(
     graph: &PlanGraph,
     order: &[usize],
     kind: &dyn Fn(usize) -> Option<NodeKind>,
+    partial: Option<&dyn Fn(usize) -> bool>,
     focus: &dyn Fn(&PlanGraph) -> FixedBitSet,
     cap: usize,
     judge: &mut Judge<'_>,
@@ -941,11 +950,11 @@ fn next_case(
 ) -> Verdict {
     let case = cut(graph, &st.kept);
     let leads = focus(&case);
+    let splits = |c: usize| partial.is_some_and(|p| p(c)) && case.parents[c].len() >= 2;
     let next = order.iter().copied().find(|&c| {
         !st.fixed[c]
-            && kind(c).is_some_and(NodeKind::is_branching)
             && leads.contains(c)
-            && !graph.children[c].is_empty()
+            && (kind(c).is_some_and(NodeKind::is_branching) && !graph.children[c].is_empty() || splits(c))
     });
     let multi = |x: usize| kind(x) == Some(NodeKind::MultiBranch);
     let Some(c) = next else {
@@ -961,6 +970,9 @@ fn next_case(
             Some(why) => Verdict::Fails { case: describe(graph, &st.kept, &st.picks, &multi), why },
         };
     };
+    if !kind(c).is_some_and(NodeKind::is_branching) {
+        return next_paths(graph, order, kind, partial, focus, cap, judge, st, c, &case.parents[c]);
+    }
     let arms = graph.children[c].len();
     let options: Box<dyn Iterator<Item = Vec<bool>>> = if kind(c) == Some(NodeKind::Branch) {
         Box::new((0..arms).map(move |a| (0..arms).map(|b| a == b).collect()))
@@ -975,13 +987,52 @@ fn next_case(
     let mut verdict = Verdict::Fine;
     for option in options {
         st.kept[c] = option;
-        verdict = next_case(graph, order, kind, focus, cap, judge, st);
+        verdict = next_case(graph, order, kind, partial, focus, cap, judge, st);
         if !matches!(verdict, Verdict::Fine) {
             break;
         }
     }
     st.kept[c] = saved;
     st.picks.pop();
+    st.fixed[c] = false;
+    verdict
+}
+
+/// Try each set of the paths from `from` that the partial join `c` may
+/// continue with, cutting the links from the others.
+#[allow(clippy::too_many_arguments)]
+fn next_paths(
+    graph: &PlanGraph,
+    order: &[usize],
+    kind: &dyn Fn(usize) -> Option<NodeKind>,
+    partial: Option<&dyn Fn(usize) -> bool>,
+    focus: &dyn Fn(&PlanGraph) -> FixedBitSet,
+    cap: usize,
+    judge: &mut Judge<'_>,
+    st: &mut Cases,
+    c: usize,
+    from: &[usize],
+) -> Verdict {
+    // Each incoming link, as (parent, its index among the parent's links).
+    let links: Vec<(usize, usize)> =
+        from.iter().filter_map(|&p| Some((p, graph.children[p].iter().position(|(x, _)| *x == c)?))).collect();
+    let saved: Vec<Vec<bool>> = links.iter().map(|&(p, _)| st.kept[p].clone()).collect();
+    st.fixed[c] = true;
+    // Every set of the links, but none. Past 63 links, the cap stops it.
+    let sets = if links.len() >= 64 { u64::MAX } else { (1u64 << links.len()) - 1 };
+    let mut verdict = Verdict::Fine;
+    for set in 1..=sets {
+        for (b, &(p, at)) in links.iter().enumerate() {
+            st.kept[p][at] = b < 64 && set >> b & 1 == 1;
+        }
+        verdict = next_case(graph, order, kind, partial, focus, cap, judge, st);
+        if !matches!(verdict, Verdict::Fine) {
+            break;
+        }
+    }
+    for (&(p, _), kept) in links.iter().zip(saved) {
+        st.kept[p] = kept;
+    }
     st.fixed[c] = false;
     verdict
 }

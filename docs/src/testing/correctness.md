@@ -50,21 +50,23 @@ join's views.
 
 `crates/forkline-plan/tests/rules.rs` generates plan graphs whose nodes
 engrave, write tentatively, erase and read two keys, and simulates every way
-their branches and multibranches can choose, and every tentative write can
-happen or not. Then it checks the three plan checks that decide what is
-allowed:
+their branches and multibranches can choose, every set of paths a partial
+join can continue with, and every tentative write happening or not. Then it
+checks the three plan checks that decide what is allowed:
 
 - **where paths meet:** a node that isn't a join is rejected for having
   incoming links that can both carry a path in one request, exactly when some
   choice really sends two paths to it;
 - **written once:** a key is rejected for being engraved and written again,
-  or merged with another write, exactly when that happens under some choice;
+  or merged with another write, exactly when that happens under some choice,
+  and the message names each pair of writes that clashes;
 - **the data check:** a read of a key a node needs, accepted by the checks,
   never runs on a missing key under any choice (soundness), and a read they
   reject really can miss its key (precision).
 
 All three are checked on every plan, under both `on_conflict` settings, and
-the test fails on any plan rejected needlessly.
+the test fails on any plan rejected needlessly. A second generator draws
+larger plans, of up to 16 nodes, with joins fed by three links.
 
 `crates/forkline-plan/tests/compile.rs` also has a named test for each rule
 and for each mistake the property test found, so the rules are pinned down
@@ -88,13 +90,14 @@ extended until it fails.
 | `promises.rs` and the others, undoing each fix for module code | 7 | 7 | |
 | `compile.rs` with `rules.rs`, the data check trying each choice | 9 | 8 | 1 that can't change a verdict: treating a multibranch's picked arms as a branch, when every subset of them is tried anyway |
 | `compile.rs` with `rules.rs`, the written-once check and the simpler data check | 14 | 13 | 1 that changes no verdict in 2,000,000 plans: trying only the choices before the two writes, not those between them and the join |
+| `compile.rs` with `rules.rs`, following an earlier value round an engraving | 5 | 5 | |
 
 Some broken copies need rare shapes to show. The generators are tuned to
 produce them: plans are repaired toward valid shapes, and half of them link
 mostly to recent nodes, for long chains and deep nesting. On every push, CI
 runs the default counts. The nightly run uses 100 times as many plans for
-`rules.rs`, about 70 times as many for `graphs.rs`, and 50 times as many for
-`semantics.rs`.
+`rules.rs` (500 times as many of the larger ones), about 70 times as many
+for `graphs.rs`, and 50 times as many for `semantics.rs`.
 
 ## What these tests have found
 
@@ -136,7 +139,15 @@ runs the default counts. The nightly run uses 100 times as many plans for
   engraved value, but a join can continue without the engraving's path (a
   partial join done early, or a branch that sent the path elsewhere), so the
   earlier value goes round through it. The check now follows, node by node,
-  whether the earlier value may still be there.
+  whether the earlier value may still be there. That first rejected about 1
+  plan in 10,000,000 needlessly: two links into a join can both come from one
+  partial join, which passes on one value per request. A flagged pair is now
+  also tried with each set of paths a partial join may continue with.
+- **The written-once comparison** was per key. With two keys, a plan rightly
+  rejected for one pair of writes hid a pair the check missed, so larger
+  plans, with more writers, found less. It now compares each pair of writes,
+  and the model also has a partial join that engraves and a join that
+  erases.
 - **The test itself** recognised the checks' errors by their wording, twice.
   Plans rejected with a new message were skipped, soundness check included,
   so a run that found nothing could mean nothing was checked. It now matches
@@ -162,7 +173,7 @@ runs the default counts. The nightly run uses 100 times as many plans for
 ## Running them longer
 
 ```sh
-RULES_CASES=2000000 cargo test --release -p forkline-plan --test rules
+RULES_CASES=2000000 RULES_WIDE_CASES=1000000 cargo test --release -p forkline-plan --test rules
 GRAPH_CASES=100000 cargo test --release -p forkline-engine --test graphs
 SEMANTICS_CASES=20000 cargo test --release -p forkline-engine --test semantics
 ```

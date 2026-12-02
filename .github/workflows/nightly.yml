@@ -154,6 +154,7 @@ jobs:
       - run: cargo test --release -p forkline-plan --test rules
         env:
           RULES_CASES: "2000000"
+          RULES_WIDE_CASES: "1000000"
       - run: cargo test --release -p forkline-engine --test graphs
         env:
           GRAPH_CASES: "100000"

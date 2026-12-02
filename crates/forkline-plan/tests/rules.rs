@@ -1,20 +1,24 @@
 //! The plan rules against brute force. Random plan graphs (any mix of forks,
 //! branches, multibranches, joins, and nodes that engrave, write tentatively,
 //! erase or read two keys) are compiled, and every way the branches and
-//! multibranches can choose, and every tentative write can happen or not, is
-//! simulated exactly. Three rules are checked:
+//! multibranches can choose, every set of paths a partial join can continue
+//! with, and every tentative write happening or not, is simulated exactly.
+//! Three rules are checked:
 //!
 //! - **where paths meet:** a node that isn't a join is rejected for having
 //!   two incoming links that can both carry a path exactly when, under some
 //!   choice, two paths really arrive at it;
 //! - **written once:** a key is rejected for being engraved and then written
 //!   again, or merged with another write, exactly when that happens under
-//!   some choice;
+//!   some choice, and every pair of writes that clashes is named;
 //! - **the data check:** in a plan that passes the rules above, a required
 //!   read the check accepts never runs on a missing key, under any choice;
 //!   and it rejects no read that is never missing.
 //!
+//! A second test draws larger plans, with joins fed by three links.
+//!
 //! Switches for tuning the generator: `RULES_CASES` (default 20,000),
+//! `RULES_WIDE_CASES` for the larger plans (default 2,000),
 //! `RULES_WHY` prints why generated plans were rejected, `RULES_SHOW_STRICT`
 //! prints each over-strict rejection, `RULES_COUNT_STRICT` counts them
 //! instead of failing, to measure their rate, and `RULES_STATS` prints, for
@@ -171,6 +175,42 @@ impl Join for JR0 {
         Ok(())
     }
 }
+interface! {
+    #[forkline(crate = forkline_core)]
+    pub struct JoinE0Io { engraved k0: u32 }
+}
+interface! {
+    #[forkline(crate = forkline_core)]
+    pub struct JoinX1Io { erased k1: u32 }
+}
+/// Erases `k1` in `merged`.
+struct JX1;
+impl Build for JX1 {
+    type Config = NoConfig;
+    fn build(_: NoConfig) -> Result<Self, BuildError> {
+        Ok(Self)
+    }
+}
+impl Join for JX1 {
+    type Io<'a> = JoinX1Io<'a>;
+    fn on_path(&self, _: &Ctx, _: &JoinX1Io<'_>, _: JoinX1Io<'_>) -> Result<(), NodeError> {
+        Ok(())
+    }
+}
+/// May continue before every path arrives, and engraves `k0` in `merged`.
+struct JPE0;
+impl Build for JPE0 {
+    type Config = NoConfig;
+    fn build(_: NoConfig) -> Result<Self, BuildError> {
+        Ok(Self)
+    }
+}
+impl PartialJoin for JPE0 {
+    type Io<'a> = JoinE0Io<'a>;
+    fn on_path(&self, _: &Ctx, _: &JoinE0Io<'_>, _: JoinE0Io<'_>) -> Result<JoinStep, NodeError> {
+        Ok(JoinStep::Done)
+    }
+}
 /// May continue before every path arrives.
 struct JP;
 impl Build for JP {
@@ -234,7 +274,9 @@ fn registry() -> Registry {
         .join::<JE1>("JE1")
         .join::<JT0>("JT0")
         .join::<JR0>("JR0")
+        .join::<JX1>("JX1")
         .partial_join::<JP>("JP")
+        .partial_join::<JPE0>("JPE0")
         .encode::<E>("E")
         .terminal::<T>("T")
         .build()
@@ -279,12 +321,12 @@ impl Kind {
     /// Effects on (k0, k1).
     fn effects(self) -> [Option<Effect>; 2] {
         match self {
-            Kind::Step("E0") => [Some(Effect::Engrave), None],
+            Kind::Step("E0") | Kind::Join("JPE0") => [Some(Effect::Engrave), None],
             Kind::Step("E1") | Kind::Join("JE1") => [None, Some(Effect::Engrave)],
             Kind::Step("T0") | Kind::Join("JT0") => [Some(Effect::Tentative), None],
             Kind::Step("T1") => [None, Some(Effect::Tentative)],
             Kind::Step("X0") => [Some(Effect::Erase), None],
-            Kind::Step("X1") => [None, Some(Effect::Erase)],
+            Kind::Step("X1") | Kind::Join("JX1") => [None, Some(Effect::Erase)],
             _ => [None, None],
         }
     }
@@ -366,8 +408,15 @@ impl Graph {
     }
 }
 
+/// Plans of 4 to 12 nodes, each node with one or two incoming links.
 fn graph() -> impl Strategy<Value = Graph> {
-    (4usize..13, any::<bool>()).prop_flat_map(|(n, drop)| {
+    graph_with(4..13, 0.0)
+}
+
+/// Plans of `sizes` nodes, where a node gets a third incoming link with
+/// probability `third`.
+fn graph_with(sizes: std::ops::Range<usize>, third: f64) -> impl Strategy<Value = Graph> {
+    (sizes, any::<bool>()).prop_flat_map(move |(n, drop)| {
         let kind = prop_oneof![
             3 => prop_oneof![
                 3 => Just("E0"), 3 => Just("E1"), 2 => Just("T0"), 2 => Just("T1"), 1 => Just("X0"), 1 => Just("X1"),
@@ -376,7 +425,8 @@ fn graph() -> impl Strategy<Value = Graph> {
             .prop_map(Kind::Step),
             1 => Just(Kind::Branch),
             1 => Just(Kind::Multi),
-            2 => prop_oneof![3 => Just("J"), 2 => Just("JE1"), 1 => Just("JT0"), 1 => Just("JR0"), 1 => Just("JP")]
+            2 => prop_oneof![3 => Just("J"), 2 => Just("JE1"), 1 => Just("JT0"), 1 => Just("JR0"), 1 => Just("JP"),
+                1 => Just("JPE0"), 1 => Just("JX1")]
                 .prop_map(Kind::Join),
         ];
         let middle = proptest::collection::vec(kind, n - 2);
@@ -386,6 +436,8 @@ fn graph() -> impl Strategy<Value = Graph> {
                 any::<proptest::sample::Index>(),
                 any::<bool>(),
                 proptest::bool::weighted(0.75),
+                any::<proptest::sample::Index>(),
+                proptest::bool::weighted(third),
             ),
             n,
         );
@@ -400,11 +452,11 @@ fn graph() -> impl Strategy<Value = Graph> {
                 let pick = |i: proptest::sample::Index, v: usize| {
                     if near { v - 1 - i.index(v.min(3)) } else { i.index(v) }
                 };
-                for (v, &(a, b, two, _)) in picks.iter().enumerate().skip(1) {
+                for (v, &(a, b, two, _, c, three)) in picks.iter().enumerate().skip(1) {
                     let mut ps = vec![pick(a, v)];
-                    if two {
-                        let q = pick(b, v);
-                        if q != ps[0] {
+                    for (index, wanted) in [(b, two), (c, two && three)] {
+                        let q = pick(index, v);
+                        if wanted && !ps.contains(&q) {
                             ps.push(q);
                         }
                     }
@@ -416,7 +468,7 @@ fn graph() -> impl Strategy<Value = Graph> {
                     // Mostly valid shapes, so the data check gets to run: most
                     // nodes with two incoming links are joins, a join needs two,
                     // and a branch needs somewhere to go.
-                    for (v, &(_, _, _, make_join)) in picks.iter().enumerate().skip(1).take(n - 2) {
+                    for (v, &(_, _, _, make_join, _, _)) in picks.iter().enumerate().skip(1).take(n - 2) {
                         let ps = g.parents[v].len();
                         let kids = g.children(v).len();
                         g.kinds[v] = match g.kinds[v] {
@@ -471,6 +523,9 @@ struct Outcome {
     present: BTreeSet<(usize, usize)>,
     /// Keys whose engraving was written again, or merged with another write.
     twice: BTreeSet<usize>,
+    /// (key, writer, writer), lower node first: the two writes that clashed.
+    /// Left out when one value came from a conflict a join dropped.
+    clashes: BTreeSet<(usize, usize, usize)>,
     /// A join hit a conflict under `on_conflict = "error"`: the request
     /// fails, so reads after it may never run.
     failed: bool,
@@ -485,6 +540,15 @@ fn simulate(g: &Graph, choice: &BTreeMap<usize, Vec<usize>>, idom: &[Option<usiz
     let mut outputs: Vec<Vec<Token>> = vec![Vec::new(); n];
     let mut since = vec![0u64; n];
     let mut seq = 0u64;
+    // The node that made each change, by `seq`; `None` for the initial map
+    // and for a conflict a join dropped.
+    let mut writer: Vec<Option<usize>> = vec![None];
+    let clash = |out: &mut Outcome, key: usize, a: Option<usize>, b: Option<usize>| {
+        out.twice.insert(key);
+        if let (Some(a), Some(b)) = (a, b) {
+            out.clashes.insert((key, a.min(b), a.max(b)));
+        }
+    };
     let sends = |p: usize, c: usize| -> bool {
         match g.kinds[p] {
             Kind::Branch | Kind::Multi => choice[&p].contains(&c),
@@ -507,7 +571,7 @@ fn simulate(g: &Graph, choice: &BTreeMap<usize, Vec<usize>>, idom: &[Option<usiz
             g.parents[v].iter().copied().filter(|&p| sends(p, v) && !outputs[p].is_empty()).collect();
         // A join that may be done early continues on some of the paths that
         // arrive: the ones `choice` names.
-        let early = g.kinds[v] == Kind::Join("JP");
+        let early = matches!(g.kinds[v], Kind::Join("JP" | "JPE0"));
         for &p in &senders {
             if !early || choice[&v].contains(&p) {
                 links_used += 1;
@@ -547,16 +611,23 @@ fn simulate(g: &Graph, choice: &BTreeMap<usize, Vec<usize>>, idom: &[Option<usiz
                     arrivals.iter().map(|a| a.keys[key]).filter(|c| c.1 > since[owner]).collect();
                 if let Some(effect) = writes(v, key) {
                     // The join's own write wins, after whatever came in.
-                    if base.keys[key].2 || changed.iter().any(|c| c.2) {
-                        out.twice.insert(key);
+                    if base.keys[key].2 {
+                        clash(&mut out, key, writer[base.keys[key].1 as usize], Some(v));
+                    }
+                    for c in changed.iter().filter(|c| c.2) {
+                        clash(&mut out, key, writer[c.1 as usize], Some(v));
                     }
                     seq += 1;
+                    writer.push(Some(v));
                     merged.keys[key] = (effect != Effect::Erase, seq, effect == Effect::Engrave);
                     continue;
                 }
                 let Some(&first) = changed.first() else { continue };
-                if changed.iter().any(|c| c.2) && changed.iter().any(|c| c.1 != first.1) {
-                    out.twice.insert(key); // an engraving merged with another write
+                // An engraving merged with another write.
+                for c in changed.iter().filter(|c| c.2) {
+                    for d in changed.iter().filter(|d| d.1 != c.1) {
+                        clash(&mut out, key, writer[c.1 as usize], writer[d.1 as usize]);
+                    }
                 }
                 if changed.iter().all(|c| c.1 == first.1) || changed.iter().all(|c| !c.0) {
                     merged.keys[key] = first;
@@ -565,6 +636,7 @@ fn simulate(g: &Graph, choice: &BTreeMap<usize, Vec<usize>>, idom: &[Option<usiz
                     // shape is still followed for the meeting rule.
                     out.failed |= !g.drop;
                     seq += 1;
+                    writer.push(None);
                     merged.keys[key] = (false, seq, false);
                 }
             }
@@ -588,9 +660,11 @@ fn simulate(g: &Graph, choice: &BTreeMap<usize, Vec<usize>>, idom: &[Option<usiz
                 for (key, slot) in t.keys.iter_mut().enumerate() {
                     if let Some(effect) = writes(v, key) {
                         if slot.2 {
-                            out.twice.insert(key); // written again after its engraving
+                            // Written again after its engraving.
+                            clash(&mut out, key, writer[slot.1 as usize], Some(v));
                         }
                         seq += 1;
+                        writer.push(Some(v));
                         *slot = (effect != Effect::Erase, seq, effect == Effect::Engrave);
                     }
                 }
@@ -617,7 +691,7 @@ fn choices(g: &Graph) -> Vec<BTreeMap<usize, Vec<usize>>> {
                 .collect(),
             // Which incoming links' paths arrive before it is done: any
             // non-empty set.
-            Kind::Join("JP") => {
+            Kind::Join("JP" | "JPE0") => {
                 let ps = &g.parents[v];
                 (1..1u32 << ps.len())
                     .map(|mask| ps.iter().enumerate().filter(|(i, _)| mask & (1 << i) != 0).map(|(_, &p)| p).collect())
@@ -660,6 +734,26 @@ proptest! {
 
     #[test]
     fn the_plan_rules_match_brute_force(g in graph()) {
+        check(&g)?;
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: std::env::var("RULES_WIDE_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(2_000),
+        ..ProptestConfig::default()
+    })]
+
+    /// Larger plans, and joins with three incoming links.
+    #[test]
+    fn the_plan_rules_match_brute_force_on_wider_plans(g in graph_with(4..17, 0.3)) {
+        check(&g)?;
+    }
+}
+
+/// Compares the checks' verdict on `g` with what every run of it does.
+fn check(g: &Graph) -> Result<(), TestCaseError> {
+    {
         let text = g.text();
         let file = PlansFile::from_toml_str(&text).unwrap();
         let errors: Vec<String> = match compile_all(&file, &registry()) {
@@ -668,7 +762,7 @@ proptest! {
         };
         let idom = g.idom();
         let outcomes: Vec<Outcome> =
-            choices(&g).iter().map(|c| simulate(&g, c, &idom)).filter(|o| !o.impossible).collect();
+            choices(g).iter().map(|c| simulate(g, c, &idom)).filter(|o| !o.impossible).collect();
 
         // Where paths meet: rejected exactly where two can arrive.
         let flagged: BTreeSet<usize> = errors
@@ -701,8 +795,14 @@ proptest! {
             if std::env::var_os("RULES_SHOW_STRICT").is_some() {
                 println!("too strict ({what}) on {count} of {checked} plans so far: {needless}\n{text}");
             }
-            prop_assert!(std::env::var_os("RULES_COUNT_STRICT").is_some(),
-                "too strict ({}): {}\n{}\n{:?}", what, needless, text, errors);
+            prop_assert!(
+                std::env::var_os("RULES_COUNT_STRICT").is_some(),
+                "too strict ({}): {}\n{}\n{:?}",
+                what,
+                needless,
+                text,
+                errors
+            );
             Ok(())
         };
 
@@ -711,18 +811,57 @@ proptest! {
         let flagged_once: BTreeSet<usize> = errors
             .iter()
             .filter(|m| once_error(m))
-            .filter_map(|m| if m.contains(" `k0`") { Some(0) } else if m.contains(" `k1`") { Some(1) } else { None })
+            .filter_map(|m| {
+                if m.contains(" `k0`") {
+                    Some(0)
+                } else if m.contains(" `k1`") {
+                    Some(1)
+                } else {
+                    None
+                }
+            })
             .collect();
         let twice: BTreeSet<usize> = outcomes.iter().flat_map(|o| o.twice.iter().copied()).collect();
-        prop_assert!(twice.is_subset(&flagged_once), "accepted a key written after its engraving: {:?}\n{}\n{:?}",
-            twice.difference(&flagged_once).collect::<Vec<_>>(), text, errors);
+        prop_assert!(
+            twice.is_subset(&flagged_once),
+            "accepted a key written after its engraving: {:?}\n{}\n{:?}",
+            twice.difference(&flagged_once).collect::<Vec<_>>(),
+            text,
+            errors
+        );
+        // And each pair of writes that clashes is named: a key rejected for
+        // another pair must not hide it.
+        let flagged_pairs: BTreeSet<(usize, usize, usize)> = errors
+            .iter()
+            .filter(|m| once_error(m))
+            .filter_map(|m| {
+                let at = node_index(m)?;
+                let (key, rest) = [0, 1].into_iter().find_map(|k| Some((k, m.split_once(&format!("`k{k}`"))?.1)))?;
+                let other: usize = rest.split("`n").nth(1)?.split('`').next()?.parse().ok()?;
+                Some((key, at.min(other), at.max(other)))
+            })
+            .collect();
+        let clashes: BTreeSet<(usize, usize, usize)> =
+            outcomes.iter().flat_map(|o| o.clashes.iter().copied()).collect();
+        prop_assert!(
+            clashes.is_subset(&flagged_pairs),
+            "accepted two writes that clash (key, writer, writer): {:?}\n{}\n{:?}",
+            clashes.difference(&flagged_pairs).collect::<Vec<_>>(),
+            text,
+            errors
+        );
         if !flagged_once.is_subset(&twice) {
             strict("written once", format!("{:?}", flagged_once.difference(&twice).collect::<Vec<_>>()))?;
         }
         if std::env::var_os("RULES_STATS").is_some() {
             let reads = outcomes.iter().flat_map(|o| o.present.iter().chain(&o.missing)).count();
-            println!("STATS once={} twice={} reads={} rejected_reads={}", flagged_once.len(), twice.len(), reads,
-                errors.iter().filter(|m| data_error(m)).count());
+            println!(
+                "STATS once={} twice={} reads={} rejected_reads={}",
+                flagged_once.len(),
+                twice.len(),
+                reads,
+                errors.iter().filter(|m| data_error(m)).count()
+            );
         }
         if !flagged_once.is_empty() {
             return Ok(()); // the data check relies on the written-once rule
@@ -732,7 +871,13 @@ proptest! {
         let rejected: BTreeSet<(usize, usize)> = errors
             .iter()
             .filter_map(|m| {
-                let key = if m.contains("reads `k0`") { 0 } else if m.contains("reads `k1`") { 1 } else { return None };
+                let key = if m.contains("reads `k0`") {
+                    0
+                } else if m.contains("reads `k1`") {
+                    1
+                } else {
+                    return None;
+                };
                 Some((node_index(m)?, key))
             })
             .collect();
@@ -740,15 +885,22 @@ proptest! {
             outcomes.iter().filter(|o| !o.failed).flat_map(|o| o.missing.iter().copied()).collect();
         let may_miss: BTreeSet<(usize, usize)> = outcomes.iter().flat_map(|o| o.missing.iter().copied()).collect();
         // Sound: every read that can miss its key is rejected.
-        prop_assert!(missing.is_subset(&rejected), "accepted a read that can miss its key: {:?}\n{}\n{:?}",
-            missing.difference(&rejected).collect::<Vec<_>>(), text, errors);
+        prop_assert!(
+            missing.is_subset(&rejected),
+            "accepted a read that can miss its key: {:?}\n{}\n{:?}",
+            missing.difference(&rejected).collect::<Vec<_>>(),
+            text,
+            errors
+        );
         // Not over-strict: every rejected read can really miss, or never runs at all.
-        let runs: BTreeSet<(usize, usize)> = outcomes.iter().flat_map(|o| o.present.iter().chain(&o.missing).copied()).collect();
+        let runs: BTreeSet<(usize, usize)> =
+            outcomes.iter().flat_map(|o| o.present.iter().chain(&o.missing).copied()).collect();
         let needless: Vec<_> = rejected.iter().filter(|r| runs.contains(r) && !may_miss.contains(r)).collect();
         if !needless.is_empty() {
             strict("data", format!("{needless:?}"))?;
         }
     }
+    Ok(())
 }
 
 #[test]
