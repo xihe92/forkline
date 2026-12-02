@@ -153,7 +153,7 @@ fn a_plan_is_described_with_contracts_lineage_and_what_it_uses() {
     let body = d.keys.iter().find(|k| k.key == "body").unwrap();
     assert_eq!(body.written_by, ["decode"]);
     assert_eq!(body.read_by, ["price"]);
-    assert_eq!(body.removed_by, ["encode"]);
+    assert_eq!(body.erased_by, ["encode"]);
     let total = d.keys.iter().find(|k| k.key == "total").unwrap();
     assert_eq!(
         (total.written_by.as_slice(), total.read_by.as_slice()),

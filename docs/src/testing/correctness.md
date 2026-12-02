@@ -24,7 +24,7 @@ the engine.
   `spawn`, detached arms, forks without a join, forks whose paths go straight
   on to an enclosing join, branches with and without a join, multibranches
   that choose any set of arms (none included), joins that write a key, and
-  nodes that set, change in place, remove or fail. It runs both conflict
+  nodes that set, change in place, erase or fail. It runs both conflict
   policies.
 - `graphs.rs` draws any directed acyclic graph of steps, branches,
   multibranches and joins, and keeps the ones the plan checks accept. This
@@ -38,7 +38,7 @@ reply. `graphs.rs` also compares the map every step saw, detached paths
 included. Extra leaf steps that only record what they see are added under
 most nodes, so a wrong map anywhere shows, not only in the reply.
 
-`promises.rs` covers module code the models never generate. For each case it
+`guarantees.rs` covers module code the models never generate. For each case it
 checks that a node that needs a key finds it at run time: a partial join that
 continues before every path arrives, a join that reads keys in `on_path`, a
 node that fails on a detached path before a join, and a module or join that
@@ -78,7 +78,7 @@ A test that passes doesn't prove it can fail. So each of these tests was
 run against deliberately broken copies of the code it covers, one change at
 a time. Each copy had one thing wrong: a merge rule, the dirty-bit
 bookkeeping, a copy-on-write, a join's owner, when a join fires, a branch
-treated as a fork, a multibranch's arms, a removal ignored. A copy that still
+treated as a fork, a multibranch's arms, an erasure ignored. A copy that still
 passes means the test has a blind spot. Then the generator or the checks are
 extended until it fails.
 
@@ -87,7 +87,7 @@ extended until it fails.
 | `semantics.rs` | 11 | 11 | |
 | `graphs.rs` | 16 | 14 | 2 that change speed only: always saving a base at a fork, always copying a value before a change |
 | `rules.rs` with `compile.rs` | 20 | 20 | |
-| `promises.rs` and the others, undoing each fix for module code | 7 | 7 | |
+| `guarantees.rs` and the others, undoing each fix for module code | 7 | 7 | |
 | `compile.rs` with `rules.rs`, the data check trying each choice | 9 | 8 | 1 that can't change a verdict: treating a multibranch's picked arms as a branch, when every subset of them is tried anyway |
 | `compile.rs` with `rules.rs`, the written-once check and the simpler data check | 14 | 13 | 1 that changes no verdict in 2,000,000 plans: trying only the choices before the two writes, not those between them and the join |
 | `compile.rs` with `rules.rs`, following an earlier value round an engraving | 5 | 5 | |
@@ -107,7 +107,7 @@ for `graphs.rs`, and 50 times as many for `semantics.rs`.
   `on_conflict = "drop"` lost the key. Paths holding the very same value now
   count as one change.
 - **The data check accepted plans that could read a missing key:** a fork
-  path that removes the key while another writes it; two fork paths writing
+  path that erases the key while another writes it; two fork paths writing
   it under `on_conflict = "drop"`; a conflict dropped inside a fork arm; a
   fork path that writes it but may stop at a branch or multibranch before the
   join. It now follows the merge rules key by key.

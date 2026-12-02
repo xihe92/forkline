@@ -95,7 +95,7 @@ plan graph draws it. Shortened:
   ],
   "edges": [ { "from": "route", "to": "standard", "label": "standard" } ],
   "keys": [
-    { "key": "order", "type": "Order", "written_by": ["decode"], "removed_by": [],
+    { "key": "order", "type": "Order", "written_by": ["decode"], "erased_by": [],
       "read_by": ["route", "standard", "express"] } ],
   "detached": [],
   "warnings": []
@@ -106,7 +106,7 @@ plan graph draws it. Shortened:
   (`read`, `read_optional` for `read key: Option<T>`, `engraved`, `tentative`
   or `erased`); a key
   the plan renames also gives `module_key`, the module's own name for it.
-- `keys` is the lineage: for every key, which nodes write, remove and read it.
+- `keys` is the lineage: for every key, which nodes write, erase and read it.
 - `services` and `pools` are the names the node resolved while it was built.
 - `detached` names the leaves other than the encode node: paths that keep
   running after the reply. `warnings` repeats the plan's load-time warnings.

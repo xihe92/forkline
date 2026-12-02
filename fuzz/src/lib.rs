@@ -78,7 +78,7 @@ impl Module for M2 {
     async fn call(&self, _: &Ctx, mut io: M2Io<'_>) -> Result<(), NodeError> {
         let b = io.b().copied().unwrap_or_default();
         io.set_c(format!("{b}"));
-        io.unset_a();
+        io.erase_a();
         Ok(())
     }
 }

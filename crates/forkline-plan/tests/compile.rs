@@ -501,7 +501,7 @@ interface! {
     }
 }
 
-/// Reads `result_text` if present, then removes it.
+/// Reads `result_text` if present, then erases it.
 struct Fold;
 impl Build for Fold {
     type Config = NoConfig;
@@ -513,7 +513,7 @@ impl Module for Fold {
     type Io<'a> = FoldIo<'a>;
     async fn call(&self, _: &Ctx, mut io: FoldIo<'_>) -> Result<(), NodeError> {
         let _ = io.result_text();
-        io.unset_result_text();
+        io.erase_result_text();
         Ok(())
     }
 }
@@ -575,7 +575,7 @@ impl Build for Clear {
 impl Module for Clear {
     type Io<'a> = UnsetIo<'a>;
     async fn call(&self, _: &Ctx, mut io: UnsetIo<'_>) -> Result<(), NodeError> {
-        io.unset_result_text();
+        io.erase_result_text();
         Ok(())
     }
 }
@@ -738,7 +738,7 @@ impl MultiBranch for Both {
     }
 }
 
-/// Removes `result_text`.
+/// Erases `result_text`.
 struct Maybe;
 impl Build for Maybe {
     type Config = NoConfig;
@@ -749,7 +749,7 @@ impl Build for Maybe {
 impl Module for Maybe {
     type Io<'a> = MaybeIo<'a>;
     async fn call(&self, _: &Ctx, mut io: MaybeIo<'_>) -> Result<(), NodeError> {
-        io.unset_result_text();
+        io.erase_result_text();
         Ok(())
     }
 }
@@ -828,7 +828,7 @@ fn a_fork_inside_a_branch_arm_counts_what_any_of_its_paths_wrote() {
 }
 
 #[test]
-fn optunset_reads_without_requiring_the_key_then_removes_it() {
+fn an_erasure_reads_the_key_only_if_it_is_there_and_leaves_it_gone() {
     // Nothing writes result_text before `f`: fine, it may be absent there.
     // After `f` it is gone, so `encode`, which needs it, is reported.
     let e = flow_errors(r#""decode -> f", "f -> encode""#, "f = { module = \"Fold\" }");
@@ -853,18 +853,21 @@ fn reads_before_the_write_on_the_same_path_are_caught() {
 }
 
 #[test]
-fn one_write_reaching_a_join_on_two_links_is_one_change_even_under_drop() {
-    // `w` writes result_text. Its path reaches `j2` directly and, if `mb`
+fn one_engraving_reaching_a_join_on_two_links_is_one_write() {
+    // `w` engraves result_text. Its path reaches `j2` directly and, if `mb`
     // chooses `x`, through `j1` too; `j1` otherwise holds the unchanged base.
-    // Either way every changed value at `j2` is `w`'s, so nothing conflicts.
-    let e = flow_errors_on(
-        r#""decode -> w", "decode -> j1", "w -> mb", "mb -> j1 : x", "mb -> leaf : y", "w -> j2", "j1 -> j2",
-           "j2 -> encode""#,
-        "w = { module = \"Work\" }\nmb = { module = \"Both\" }\nleaf = { module = \"Noop\" }\n\
-         j1 = { module = \"J\" }\nj2 = { module = \"J\" }",
-        "drop",
-    );
-    assert!(e.is_empty(), "{e:?}");
+    // Either way every changed value at `j2` is `w`'s: one write, under
+    // either conflict policy.
+    for on_conflict in ["error", "drop"] {
+        let e = flow_errors_on(
+            r#""decode -> w", "decode -> j1", "w -> mb", "mb -> j1 : x", "mb -> leaf : y", "w -> j2", "j1 -> j2",
+               "j2 -> encode""#,
+            "w = { module = \"Work\" }\nmb = { module = \"Both\" }\nleaf = { module = \"Noop\" }\n\
+             j1 = { module = \"J\" }\nj2 = { module = \"J\" }",
+            on_conflict,
+        );
+        assert!(e.is_empty(), "{on_conflict}: {e:?}");
+    }
 }
 
 #[test]
@@ -1101,7 +1104,7 @@ fn plans_files_that_cannot_be_read_name_the_path() {
 #[test]
 fn no_write_may_follow_an_engraving() {
     // Writing, erasing, or engraving again after `w` engraved it.
-    for (module, verb) in [("Work", "writes"), ("Draft", "writes"), ("Clear", "removes"), ("Fold", "removes")] {
+    for (module, verb) in [("Work", "writes"), ("Draft", "writes"), ("Clear", "erases"), ("Fold", "erases")] {
         let e = flow_errors(
             r#""decode -> w", "w -> c", "c -> encode""#,
             &format!("w = {{ module = \"Work\" }}\nc = {{ module = \"{module}\" }}"),
@@ -1121,12 +1124,12 @@ fn no_write_may_follow_an_engraving() {
         "w = { module = \"Work\" }\na = { module = \"Noop\" }\nb = { module = \"Noop\" }\nj = { module = \"J\" }\n\
          c = { module = \"Clear\" }",
     );
-    assert!(e[0].contains("node `c`: removes `result_text` after `w` engraved it"), "{e:?}");
+    assert!(e[0].contains("node `c`: erases `result_text` after `w` engraved it"), "{e:?}");
 }
 
 #[test]
 fn writes_that_can_run_together_and_meet_are_rejected_when_one_engraves() {
-    // Two fork paths: engrave and remove, engrave twice, engrave and write
+    // Two fork paths: engrave and erase, engrave twice, engrave and write
     // tentatively. Each pair meets at `j`.
     for other in ["Clear", "Work", "Draft"] {
         let e = flow_errors(
@@ -1136,7 +1139,7 @@ fn writes_that_can_run_together_and_meet_are_rejected_when_one_engraves() {
         // Reported at the other writer; between two engravings, at the
         // later one in run order.
         let (at, engraver, verb) = match other {
-            "Clear" => ("v", "w", "removes"),
+            "Clear" => ("v", "w", "erases"),
             "Work" => ("w", "v", "writes"),
             _ => ("v", "w", "writes"),
         };
@@ -1183,7 +1186,7 @@ fn tentative_writes_and_erasures_may_come_before_the_engraving() {
         "d = { module = \"Draft\" }\nc = { module = \"Clear\" }\nd2 = { module = \"Draft\" }\nw = { module = \"Work\" }",
     );
     assert!(e.is_empty(), "{e:?}");
-    // Without the engraving, nothing promises it.
+    // Without the engraving, nothing makes it sure to be there.
     let e = flow_errors(
         r#""decode -> d", "d -> c", "c -> d2", "d2 -> encode""#,
         "d = { module = \"Draft\" }\nc = { module = \"Clear\" }\nd2 = { module = \"Draft\" }",

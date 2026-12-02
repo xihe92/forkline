@@ -19,7 +19,7 @@ Each box shows the node's name and, under it, its module:
 | `Step` | module | nothing |
 | `WritePrice` | module | `engraved price` |
 | `DraftPrice` | module | `tentative price` |
-| `RemovePrice` | module | `erased price` |
+| `ErasePrice` | module | `erased price` |
 | `ReadPrice` | module | `read price: i64` (needs it) |
 | `Pick` | branch | nothing |
 | `PickSome` | multibranch | nothing |
@@ -81,10 +81,10 @@ erased tentatively, as often as needed.
 
 ### Erasing it after the engraving
 
-![The removed plan: set engraves price, clear erases it, total reads it](../images/checks/removed.svg)
+![The erased_after plan: set engraves price, clear erases it, total reads it](../images/checks/erased_after.svg)
 
 ```text
-{{#include ../../snippets/checks/removed.txt}}
+{{#include ../../snippets/checks/erased_after.txt}}
 ```
 
 ### Two paths that both write it, and meet
@@ -98,10 +98,10 @@ erased tentatively, as often as needed.
 The two values would meet at `merge`, and only one could stay. Erasing it
 on one path is no different:
 
-![The fork_removes plan: decode forks into list, which engraves price, and clear, which erases it; they meet at merge, then total reads price](../images/checks/fork_removes.svg)
+![The fork_erases plan: decode forks into list, which engraves price, and clear, which erases it; they meet at merge, then total reads price](../images/checks/fork_erases.svg)
 
 ```text
-{{#include ../../snippets/checks/fork_removes.txt}}
+{{#include ../../snippets/checks/fork_erases.txt}}
 ```
 
 ### One engraving that reaches the join along two routes

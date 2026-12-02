@@ -24,9 +24,9 @@
 //!   `fn price_or_default(&mut self) -> Option<&mut i64>`, which stores the
 //!   type's default first if the key is absent (for types with `Default`).
 //! * `tentative`: may be set or changed, or left alone; the same methods as
-//!   `engraved`, and no promise.
-//! * `erased`: removed here. `fn receipt(&self) -> Option<&String>` and
-//!   `fn unset_receipt(&mut self)`.
+//!   `engraved`, but the key may be absent afterwards.
+//! * `erased`: erased here. `fn receipt(&self) -> Option<&String>` and
+//!   `fn erase_receipt(&mut self)`.
 //!
 //! and implements `Interface<'a>` with a `CONTRACT` listing every key.
 //!
@@ -202,12 +202,12 @@ fn expand(def: InterfaceDef) -> syn::Result<TokenStream2> {
 
         let set = format_ident!("set_{}", key);
         let get_mut = format_ident!("{}_mut", key);
-        let unset = format_ident!("unset_{}", key);
+        let erase = format_ident!("erase_{}", key);
         let or_default = format_ident!("{}_or_default", key);
         let doc_get = format!("The value of `{key_str}`, if present.");
         let doc_set = format!("Set `{key_str}`.");
         let doc_mut = format!("Mutable access to `{key_str}`, if present (copied first if a fork shares it).");
-        let doc_unset = format!("Remove `{key_str}` from the map.");
+        let doc_erase = format!("Erase `{key_str}` from the map.");
         let doc_or_default = format!(
             "Mutable access to `{key_str}`, storing its type's default first if it is absent (copied first if a \
              fork shares it). `None` only if this view was bound without the key's slot, which the engine never does."
@@ -264,13 +264,13 @@ fn expand(def: InterfaceDef) -> syn::Result<TokenStream2> {
                 #rt::required::<#ty>(self.map, self.slots, #index, #key_str)
             }
         };
-        let remover = quote! {
+        let eraser = quote! {
             #(#attrs)*
-            #[doc = #doc_unset]
+            #[doc = #doc_erase]
             #[inline]
-            pub fn #unset(&mut self) {
+            pub fn #erase(&mut self) {
                 if let ::core::option::Option::Some(slot) = #rt::slot_at(self.slots, #index) {
-                    self.map.unset(slot);
+                    self.map.erase(slot);
                 }
             }
         };
@@ -280,7 +280,7 @@ fn expand(def: InterfaceDef) -> syn::Result<TokenStream2> {
             Access::Engraved | Access::Tentative => {
                 methods.extend([getter, setter, get_mut, or_default]);
             }
-            Access::Erased => methods.extend([getter, remover]),
+            Access::Erased => methods.extend([getter, eraser]),
         }
     }
 

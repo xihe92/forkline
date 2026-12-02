@@ -8,7 +8,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use forkline_core::node::BoxFuture;
 use forkline_core::{
-    Ctx, ErrorKind, FixedBitSet, NodeError, NodeImpl, NodeKind, PlanError, Reply, RequestMap, unkept_promise_error,
+    Ctx, ErrorKind, FixedBitSet, NodeError, NodeImpl, NodeKind, PlanError, Reply, RequestMap, missing_engraving_error,
 };
 use forkline_plan::{NodeId, OnConflict};
 use futures_util::FutureExt;
@@ -194,12 +194,12 @@ async fn segment(
             plan.slow.check(took, &plan, id);
         }
         plan.metrics.node(id, took);
-        // `engraved` keys are a promise the plan checks rely on
-        // downstream. (Nothing comes after the encode node.)
+        // The plan checks rely downstream on every `engraved` key being
+        // there. (Nothing comes after the encode node.)
         if matches!(step, Ok(Step::Next | Step::Labels(_)))
-            && let Some(spec) = plan.unkept_promise(id, &map)
+            && let Some(spec) = plan.missing_engraving(id, &map)
         {
-            let e = unkept_promise_error(spec);
+            let e = missing_engraving_error(spec);
             count_error(&plan, &node.name, e.kind());
             return SegEnd::Failed { node: id, error: PlanError::from_node(node.name.clone(), &e), map };
         }
@@ -507,8 +507,8 @@ impl Run {
                 return self.fail_at(join, ErrorKind::MergeConflict, message, merged);
             }
         }
-        if let Some(spec) = plan.unkept_promise(join, &merged) {
-            let error = PlanError::from_node(name, &unkept_promise_error(spec));
+        if let Some(spec) = plan.missing_engraving(join, &merged) {
+            let error = PlanError::from_node(name, &missing_engraving_error(spec));
             return self.failure(join, error, merged);
         }
         let children: Vec<NodeId> =

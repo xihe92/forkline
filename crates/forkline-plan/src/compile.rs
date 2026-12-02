@@ -494,7 +494,7 @@ fn check_positions(
 /// branch exactly one ran, so it must be written on all of them; after a
 /// multibranch any set ran, possibly none, so only what was written before it
 /// counts. Links that come through the same arm are combined first, by that
-/// arm's own dominating node. A node that may remove a key leaves nothing to
+/// arm's own dominating node. A node that may erase a key leaves nothing to
 /// rely on. The terminal is exempt: it can run after a failure anywhere.
 ///
 /// These rules look at each node once, so they can't tell that two links
@@ -671,7 +671,7 @@ fn check_written_once<'s>(
                     continue;
                 }
                 reported.insert((e.min(w), e.max(w)));
-                let verb = if how == Access::Erased { "removes" } else { "writes" };
+                let verb = if how == Access::Erased { "erases" } else { "writes" };
                 let fix =
                     format!("{}make every write of it `tentative`, or engrave it only once", verdict.stopped(cap));
                 let (at_node, message) = match found {
@@ -817,9 +817,9 @@ impl Data<'_> {
             };
             seen[i] = available.clone();
             // Only an engraving makes a key available. Nothing can change or
-            // remove it afterwards: the written-once check rejects that.
+            // erase it afterwards: the written-once check rejects that.
             for (spec, &slot) in (self.contract)(i).iter().zip((self.slots)(i)) {
-                if spec.access.promises() {
+                if spec.access.engraves() {
                     available.insert(slot as usize);
                 }
             }
@@ -1395,7 +1395,7 @@ impl<'g> Flow<'g> {
     ///
     /// Merging, per key, relies on the written-once check: an available key
     /// was engraved, and nothing that reaches the join with it can change or
-    /// remove it, or bring another value to merge. So a key there before `d`
+    /// erase it, or bring another value to merge. So a key there before `d`
     /// stays. Otherwise a path that arrives without it brings no change to
     /// it; whenever one does, a path with it must be sure to arrive too, from
     /// a node that has then surely run. (A path can stop on the way, at a

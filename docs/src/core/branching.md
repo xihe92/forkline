@@ -145,7 +145,7 @@ children run concurrently, like a fork's:
 
 Each notification path runs the same `Notify` module, and each writes the same
 key, `receipt`. On its own that would be a conflict at the join; the join
-below folds the receipts into one list and removes `receipt`, so adding a
+below folds the receipts into one list and erases `receipt`, so adding a
 channel is a line in the plan.
 
 ## Joins
@@ -191,7 +191,7 @@ whatever order they finish.
 
 The arms write `receipt` tentatively: they can run together, so neither may
 engrave it. The join declares it `erased`: it reads each path's receipt, then
-removes the key from the result. Without the removal, the merge would see
+erases the key from the result. Without the erasure, the merge would see
 `receipt` changed on two paths, with two values, and report a conflict; with
 it, the join has changed `receipt` too, and a key the join changed keeps the
 join's value, here none. The join engraves `receipts`: it is the only node

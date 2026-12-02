@@ -19,7 +19,7 @@ use tokio::time::Instant;
 
 interface! {
     #[forkline(crate = forkline_core)]
-    /// `Write` writes only the keys a test configures, so none is promised.
+    /// `Write` writes only the keys a test configures, so each is `tentative`.
     pub struct KeysOut {
         tentative a: i64, tentative e: i64, tentative f: i64, tentative g: i64,
         tentative k: i64, tentative m: i64, tentative n: i64, tentative p: i64,
@@ -109,26 +109,26 @@ interface! {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RemoveConfig {
+struct EraseConfig {
     keys: Vec<String>,
 }
 
-/// Removes the configured keys.
-struct Remove(Vec<String>);
-impl Build for Remove {
-    type Config = RemoveConfig;
-    fn build(c: RemoveConfig) -> Result<Self, BuildError> {
+/// Erases the configured keys.
+struct Erase(Vec<String>);
+impl Build for Erase {
+    type Config = EraseConfig;
+    fn build(c: EraseConfig) -> Result<Self, BuildError> {
         Ok(Self(c.keys))
     }
 }
-impl Module for Remove {
+impl Module for Erase {
     type Io<'a> = KeysGone<'a>;
     async fn call(&self, _: &Ctx, mut io: KeysGone<'_>) -> Result<(), NodeError> {
         for key in &self.0 {
             match key.as_str() {
-                "k" => io.unset_k(),
-                "m" => io.unset_m(),
-                "p" => io.unset_p(),
+                "k" => io.erase_k(),
+                "m" => io.erase_m(),
+                "p" => io.erase_p(),
                 other => panic!("unknown key {other}"),
             }
         }
@@ -400,7 +400,7 @@ fn registry() -> Arc<Registry> {
         Registry::builder()
             .decode::<Seed>("Seed")
             .module::<Write>("Write")
-            .module::<Remove>("Remove")
+            .module::<Erase>("Erase")
             .module::<CancelRequest>("CancelRequest")
             .module::<Blocking>("Blocking")
             .module::<DeadlineBound>("DeadlineBound")
@@ -777,9 +777,9 @@ async fn a_change_before_an_inner_fork_counts_once_at_the_outer_join() {
     let write_p = r#"{ module = "Write", config = { set = ["p"], value = 4, delay_ms = 1 } }"#;
     let e = inner_paths_to_the_outer_join(write_k, write_p);
     assert_eq!(body(&call(&e).await), "e=5 k=1 m=9 n=3 p=4");
-    // The same with a removal before the inner fork.
-    let remove_k = r#"{ module = "Remove", config = { keys = ["k"] } }"#;
-    let e = inner_paths_to_the_outer_join(remove_k, write_p);
+    // The same with an erasure before the inner fork.
+    let erase_k = r#"{ module = "Erase", config = { keys = ["k"] } }"#;
+    let e = inner_paths_to_the_outer_join(erase_k, write_p);
     assert_eq!(body(&call(&e).await), "e=5 m=9 n=3 p=4");
     // B also changing k is still a conflict: two changes, not one.
     let write_kp = r#"{ module = "Write", config = { set = ["k", "p"], value = 4, delay_ms = 1 } }"#;
@@ -789,25 +789,25 @@ async fn a_change_before_an_inner_fork_counts_once_at_the_outer_join() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn paths_that_remove_the_same_key_agree() {
+async fn paths_that_erase_the_same_key_agree() {
     let e = engine(
         "on_conflict = \"error\"",
         &["decode -> x", "decode -> y", "x -> join", "y -> join", "join -> encode"],
         r#"
         decode = { module = "Seed", config = { set = ["k", "m"], value = 1 } }
-        x      = { module = "Remove", config = { keys = ["k"] } }
-        y      = { module = "Remove", config = { keys = ["k"] } }
+        x      = { module = "Erase", config = { keys = ["k"] } }
+        y      = { module = "Erase", config = { keys = ["k"] } }
         join   = { module = "Pass" }
         "#,
     );
     assert_eq!(body(&call(&e).await), "m=1");
-    // Removing on one path and writing on another is still a conflict.
+    // Erasing on one path and writing on another is still a conflict.
     let e = engine(
         "on_conflict = \"error\"",
         &["decode -> x", "decode -> y", "x -> join", "y -> join", "join -> encode"],
         r#"
         decode = { module = "Seed", config = { set = ["k", "m"], value = 1 } }
-        x      = { module = "Remove", config = { keys = ["k"] } }
+        x      = { module = "Erase", config = { keys = ["k"] } }
         y      = { module = "Write", config = { set = ["k"], value = 2 } }
         join   = { module = "Pass" }
         "#,

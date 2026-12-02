@@ -121,7 +121,7 @@ impl Build for Clear {
 impl Module for Clear {
     type Io<'a> = ClearIo<'a>;
     async fn call(&self, _: &Ctx, mut io: ClearIo<'_>) -> Result<(), NodeError> {
-        io.unset_big();
+        io.erase_big();
         Ok(())
     }
 }

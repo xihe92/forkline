@@ -5,7 +5,7 @@ forkline::interface! {
 }
 
 fn withdraw(mut io: Io<'_>) {
-    io.unset_discount(); // only an `erased` key can be removed
+    io.erase_discount(); // only an `erased` key can be erased
 }
 
 fn main() {}

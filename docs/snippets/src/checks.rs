@@ -23,8 +23,8 @@ forkline::interface! {
 }
 
 forkline::interface! {
-    /// May remove `price`.
-    pub struct RemovesPrice {
+    /// Erases `price`.
+    pub struct ErasesPrice {
         erased price: i64,
     }
 }
@@ -59,9 +59,9 @@ pub struct WritePrice;
 /// Writes `price` tentatively.
 #[derive(Debug)]
 pub struct DraftPrice;
-/// May remove `price`.
+/// Erases `price`.
 #[derive(Debug)]
-pub struct RemovePrice;
+pub struct ErasePrice;
 /// Reads `price`, which must be there.
 #[derive(Debug)]
 pub struct ReadPrice;
@@ -95,7 +95,7 @@ no_config!(
     Step,
     WritePrice,
     DraftPrice,
-    RemovePrice,
+    ErasePrice,
     ReadPrice,
     Pick,
     PickSome,
@@ -137,10 +137,10 @@ impl Module for DraftPrice {
     }
 }
 
-impl Module for RemovePrice {
-    type Io<'a> = RemovesPrice<'a>;
-    async fn call(&self, _: &Ctx, mut io: RemovesPrice<'_>) -> Result<(), NodeError> {
-        io.unset_price();
+impl Module for ErasePrice {
+    type Io<'a> = ErasesPrice<'a>;
+    async fn call(&self, _: &Ctx, mut io: ErasesPrice<'_>) -> Result<(), NodeError> {
+        io.erase_price();
         Ok(())
     }
 }
@@ -216,7 +216,7 @@ pub fn registry() -> Result<Registry, RegistryError> {
         .module::<Step>("Step")
         .module::<WritePrice>("WritePrice")
         .module::<DraftPrice>("DraftPrice")
-        .module::<RemovePrice>("RemovePrice")
+        .module::<ErasePrice>("ErasePrice")
         .module::<ReadPrice>("ReadPrice")
         .branch::<Pick>("Pick")
         .multi_branch::<PickSome>("PickSome")

@@ -21,8 +21,8 @@ pub mod reply;
 pub mod service;
 
 pub use contract::{
-    Access, Empty, Interface, KeySpec, missing_requirement, missing_requirement_error, unkept_promise,
-    unkept_promise_error,
+    Access, Empty, Interface, KeySpec, missing_engraving, missing_engraving_error, missing_requirement,
+    missing_requirement_error,
 };
 pub use ctx::{Ctx, CtxParts, MAX_PLAN_DEPTH, PlanRunner, Protocol, RequestEnv, RequestId};
 pub use durations::{DURATION_BUCKETS, Durations, DurationsSnapshot};

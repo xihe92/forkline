@@ -8,10 +8,10 @@ error[E0599]: no method named `set_receipt` found for struct `Io<'__fl>` in the 
 5 | | }
   | |_- method `set_receipt` not found for this struct
 ...
-8 |       io.set_receipt(String::new()); // an `erased` key can only be removed
+8 |       io.set_receipt(String::new()); // an `erased` key can only be erased
   |          ^^^^^^^^^^^
   |
-help: there is a method `unset_receipt` with a similar name, but with different arguments
+help: there is a method `receipt` with a similar name, but with different arguments
  --> tests/ui/erased_cannot_write.rs:1:1
   |
 1 | / forkline::interface! {

@@ -1,0 +1,1 @@
+error: plan `fork_erases`, node `clear`: erases `price`, which `list` engraves; both can run in one request, and their paths meet at `merge` (make every write of it `tentative`, or engrave it only once)

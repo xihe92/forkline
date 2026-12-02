@@ -3,7 +3,7 @@
 //! Key names are interned to slot numbers when a plan is compiled, so every
 //! lookup at request time is an array index. Values sit behind `Arc`, which
 //! makes copying the map at a fork one pointer copy per slot. Each map keeps a
-//! bitset of the slots written or unset since it was created (or since the
+//! bitset of the slots written or erased since it was created (or since the
 //! last [`RequestMap::clear_dirty`]); joins use it to apply the merge rules.
 
 use std::any::Any;
@@ -82,7 +82,7 @@ impl RequestMap {
     }
 
     /// Clear `slot` and mark it written.
-    pub fn unset(&mut self, slot: Slot) {
+    pub fn erase(&mut self, slot: Slot) {
         self.set_raw(slot, None);
     }
 
@@ -100,12 +100,12 @@ impl RequestMap {
         }
     }
 
-    /// True when `slot` was written or unset since the last clear.
+    /// True when `slot` was written or erased since the last clear.
     pub fn is_dirty(&self, slot: Slot) -> bool {
         self.dirty.contains(slot as usize)
     }
 
-    /// Slots written or unset since the last clear, in ascending order.
+    /// Slots written or erased since the last clear, in ascending order.
     pub fn dirty_slots(&self) -> impl Iterator<Item = Slot> + '_ {
         // Slot counts are bounded by the plan's key table, which is far below u32::MAX.
         self.dirty.ones().filter_map(|i| Slot::try_from(i).ok())
@@ -163,7 +163,7 @@ mod tests {
     fn dirty_tracking() {
         let mut m = RequestMap::with_slots(4);
         m.set(1, 1_u8);
-        m.unset(3);
+        m.erase(3);
         assert_eq!(m.dirty_slots().collect::<Vec<_>>(), vec![1, 3]);
         m.clear_dirty();
         assert_eq!(m.dirty_slots().count(), 0);
@@ -188,7 +188,7 @@ mod tests {
     fn out_of_range_writes_are_ignored() {
         let mut m = RequestMap::with_slots(1);
         m.set(5, 1_u8);
-        m.unset(5);
+        m.erase(5);
         assert_eq!(m.dirty_slots().count(), 0);
     }
 }

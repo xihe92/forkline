@@ -6,13 +6,13 @@
 //! 1. Keys the join module wrote keep the join's value.
 //! 2. Keys no path changed carry through from the base.
 //! 3. Keys changed on exactly one path take that path's value (including
-//!    removal, if the path unset it).
+//!    its absence, if the path erased it).
 //! 4. Keys changed on two or more paths and not written by the join are
 //!    conflicts, unless every one of those paths holds the same value. With
-//!    [`OnConflict::Drop`] conflicts are removed from the merged map; with
+//!    [`OnConflict::Drop`] conflicts are erased from the merged map; with
 //!    [`OnConflict::Error`] the caller fails the request.
 //!
-//! "The same value" means the same shared pointer, or the key removed on
+//! "The same value" means the same shared pointer, or the key erased on
 //! every one of those paths. Two paths that inherit one change made before an
 //! inner fork hold the same pointer, so that change counts once. A path that
 //! changes a value it shares gets its own copy first (copy on write), so two
@@ -48,14 +48,14 @@ pub fn merge_paths(merged: &mut RequestMap, arrivals: &[RequestMap], on_conflict
         } else {
             conflicts.push(slot);
             if on_conflict == OnConflict::Drop {
-                merged.unset(slot);
+                merged.erase(slot);
             }
         }
     }
     conflicts
 }
 
-/// The same shared value, or both removed.
+/// The same shared value, or both erased.
 fn same<T: ?Sized>(a: Option<&Arc<T>>, b: Option<&Arc<T>>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => Arc::ptr_eq(a, b),

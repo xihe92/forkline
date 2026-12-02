@@ -139,13 +139,13 @@ fn has_requirements(
 }
 
 /// The engine's rule for `engraved` keys, applied the same way.
-fn keeps_promises(
+fn keeps_engravings(
     contract: &'static [forkline_core::KeySpec],
     map: &RequestMap,
     slots: &[Slot],
 ) -> Result<(), TestError> {
-    match forkline_core::unkept_promise(contract, map, slots) {
-        Some(spec) => Err(TestError::Node(forkline_core::unkept_promise_error(spec))),
+    match forkline_core::missing_engraving(contract, map, slots) {
+        Some(spec) => Err(TestError::Node(forkline_core::missing_engraving_error(spec))),
         None => Ok(()),
     }
 }
@@ -220,7 +220,7 @@ impl Outputs {
         v
     }
 
-    /// Keys the run wrote or removed, sorted.
+    /// Keys the run wrote or erased, sorted.
     pub fn changed(&self) -> Vec<&str> {
         let mut v: Vec<&str> =
             self.map.dirty_slots().filter_map(|s| self.names.get(s as usize)).map(String::as_str).collect();
@@ -433,7 +433,7 @@ impl<M: Module> Harness<M> {
         result.map_err(|_| {
             NodeError::new(forkline_core::ErrorKind::Deadline, "deadline passed while the node was running")
         })??;
-        keeps_promises(contract, &map, &slots)?;
+        keeps_engravings(contract, &map, &slots)?;
         Ok(Outputs { map, names: keys.names })
     }
 }
@@ -446,7 +446,7 @@ impl<M: Decode> Harness<M> {
         let slots = Self::slots(contract.len());
         has_requirements(contract, &map, &slots)?;
         self.timed(|| self.module.decode(&self.cx(), &body.into(), M::Io::bind(&mut map, &slots)))?;
-        keeps_promises(contract, &map, &slots)?;
+        keeps_engravings(contract, &map, &slots)?;
         Ok(Outputs { map, names: keys.names })
     }
 }
@@ -459,7 +459,7 @@ impl<M: Branch> Harness<M> {
         let slots = Self::slots(contract.len());
         has_requirements(contract, &map, &slots)?;
         let label = self.timed(|| self.module.choose(&self.cx(), M::Io::bind(&mut map, &slots)))?;
-        keeps_promises(contract, &map, &slots)?;
+        keeps_engravings(contract, &map, &slots)?;
         Ok(label)
     }
 }
@@ -472,7 +472,7 @@ impl<M: MultiBranch> Harness<M> {
         let slots = Self::slots(contract.len());
         has_requirements(contract, &map, &slots)?;
         let labels = self.timed(|| self.module.choose(&self.cx(), M::Io::bind(&mut map, &slots)))?;
-        keeps_promises(contract, &map, &slots)?;
+        keeps_engravings(contract, &map, &slots)?;
         Ok(labels)
     }
 }
@@ -538,7 +538,7 @@ impl<M: Build> Harness<M> {
             .filter_map(|s| keys.names.get(s as usize).cloned())
             .collect();
         if conflicts.is_empty() || self.on_conflict == OnConflict::Drop {
-            keeps_promises(contract, &merged, &slots)?;
+            keeps_engravings(contract, &merged, &slots)?;
         }
         Ok(JoinOutcome { outputs: Outputs { map: merged, names: keys.names }, conflicts, paths_seen })
     }

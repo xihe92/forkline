@@ -34,9 +34,9 @@ what the module does with the key, and what the nodes after it can rely on:
 | Word | The module | After it runs, the key |
 | --- | --- | --- |
 | `read` | reads it | is unchanged |
-| `engraved` | writes it, every time | is there, and nothing changes or removes it again |
+| `engraved` | writes it, every time | is there, and nothing changes or erases it again |
 | `tentative` | may set or change it, or leave it alone | may or may not be there |
-| `erased` | removes it, and may read it first | is gone |
+| `erased` | erases it, and may read it first | is gone |
 
 A `read` of a plain type, `read order: Order`, needs the key: it must be
 there whenever the node runs. A `read` of an `Option`, `read coupon:
@@ -79,12 +79,12 @@ To choose a word:
   node writes it again. `tentative` if it writes it only sometimes, or if
   another node changes it later; the nodes after it then read the key as an
   `Option`, until a node engraves it.
-- **Removing** a key: `erased`. A join uses it to fold each path's value
+- **Erasing** a key: `erased`. A join uses it to fold each path's value
   into another key and drop the original (see
   [Values at a fork](#values-at-a-fork)).
 
 A key has one word in a contract. A module that sets a key in some requests
-and removes it in others is two nodes, a `tentative` one and an `erased` one,
+and erases it in others is two nodes, a `tentative` one and an `erased` one,
 on the arms of a branch; or it writes the key tentatively, as an `Option`.
 
 The methods each word gives, for a key named `key` of type `T`:
@@ -94,7 +94,7 @@ The methods each word gives, for a key named `key` of type `T`:
 | `read key: T` | `key()`, returning `&T` |
 | `read key: Option<T>` | `key()`, returning `Option<&T>` |
 | `engraved`, `tentative` | `key()`, returning `Option<&T>`; `set_key(value)`; `key_mut()`, returning `Option<&mut T>`; `key_or_default()`, the same after storing `T::default()` if the key is missing |
-| `erased` | `key()`, returning `Option<&T>`; `unset_key()` |
+| `erased` | `key()`, returning `Option<&T>`; `erase_key()` |
 
 A key the module needs comes back as the value itself, with nothing to
 unwrap. The engine checks that every such key is in the map before it calls
@@ -157,8 +157,8 @@ At the join, the engine merges what the paths changed, using these rules:
 4. keys changed on several paths are conflicts, unless every one of those
    paths holds the same value.
 
-"The same value" covers two cases. Paths that all removed the key agree, so
-the key stays removed. And paths that inherited one change hold the very same
+"The same value" covers two cases. Paths that all erased the key agree, so
+the key stays erased. And paths that inherited one change hold the very same
 value: when a path changes a key and then forks again, its inner paths carry
 that change to an outer join, and it counts once. Two separate changes never
 look the same, even with equal contents, because a path that changes a shared

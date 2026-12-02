@@ -11,19 +11,18 @@ use std::marker::PhantomData;
 use crate::error::{ErrorKind, NodeError};
 use crate::map::{RequestMap, Slot};
 
-/// The first key `contract` promises to leave in the map
-/// ([`Access::promises`]) that `map` doesn't hold, once the module has
-/// returned. `slots` are the node's slots, in contract order.
-pub fn unkept_promise(contract: &'static [KeySpec], map: &RequestMap, slots: &[Slot]) -> Option<&'static KeySpec> {
+/// The first key `contract` engraves ([`Access::engraves`]) that `map`
+/// doesn't hold, once the module has returned. `slots` are the node's slots, in contract order.
+pub fn missing_engraving(contract: &'static [KeySpec], map: &RequestMap, slots: &[Slot]) -> Option<&'static KeySpec> {
     contract
         .iter()
         .zip(slots)
-        .find(|(spec, slot)| spec.access.promises() && !map.contains(**slot))
+        .find(|(spec, slot)| spec.access.engraves() && !map.contains(**slot))
         .map(|(spec, _)| spec)
 }
 
-/// The error for a module that returned without a key it promised.
-pub fn unkept_promise_error(spec: &KeySpec) -> NodeError {
+/// The error for a module that returned without a key it engraves.
+pub fn missing_engraving_error(spec: &KeySpec) -> NodeError {
     NodeError::new(
         ErrorKind::Module,
         format!(
@@ -65,17 +64,17 @@ pub enum Access {
     /// `engraved`: written here for sure, and nothing writes or erases it
     /// afterwards. The engine fails the module if it returns without it.
     Engraved,
-    /// `tentative`: may be set or changed here, or left alone; promises
-    /// nothing, and can't remove the key.
+    /// `tentative`: may be set or changed here, or left alone; it may be
+    /// absent afterwards, and can't be erased here.
     Tentative,
-    /// `erased`: removed here; may be read first.
+    /// `erased`: erased here; may be read first.
     Erased,
 }
 
 impl Access {
     /// True when the module must leave the key in the map: `engraved`. The
     /// plan checks rely on it downstream, and the engine enforces it.
-    pub fn promises(self) -> bool {
+    pub fn engraves(self) -> bool {
         self == Access::Engraved
     }
 
@@ -85,13 +84,13 @@ impl Access {
         self == Access::Read
     }
 
-    /// True when the module may change the key: write, change or remove it.
+    /// True when the module may change the key: write, change or erase it.
     pub fn writes(self) -> bool {
         matches!(self, Access::Engraved | Access::Tentative | Access::Erased)
     }
 
-    /// True when the module may remove the key: `erased`.
-    pub fn removes(self) -> bool {
+    /// True when the module may erase the key: `erased`.
+    pub fn erases(self) -> bool {
         self == Access::Erased
     }
 }

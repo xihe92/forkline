@@ -1,7 +1,7 @@
-//! What the plan checks promise, checked at runtime: a node that declares a
-//! key `in` finds it whenever it runs. Each test is a way module code could
-//! once break that promise in a plan the checks accept; now the engine keeps
-//! it, or fails the module that broke its own contract.
+//! What the plan checks guarantee, checked at runtime: a node that needs a
+//! key (`read price: i64`) finds it whenever it runs. Each test is a way
+//! module code could once break that guarantee in a plan the checks accept;
+//! now the engine keeps it, or fails the module that broke its own contract.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use std::sync::{Arc, Mutex};
@@ -77,7 +77,7 @@ impl Module for Failing {
 struct PriceConfig {
     delay_ms: u64,
     fail: bool,
-    /// Declares `out price` but doesn't write it.
+    /// Declares `engraved price` but doesn't write it.
     skip: bool,
 }
 
@@ -108,7 +108,7 @@ struct NameConfig {
     name: String,
 }
 
-/// Reads `in price` and records whether it was there.
+/// Needs `price` (`read price: i64`) and records whether it was there.
 struct Reader(String);
 impl Build for Reader {
     type Config = NameConfig;
@@ -136,7 +136,7 @@ impl Join for J {
     }
 }
 
-// Declares `out price` but never writes it.
+// Declares `engraved price` but never writes it.
 unit!(LazyJoin);
 impl Join for LazyJoin {
     type Io<'a> = PriceOut<'a>;
@@ -168,7 +168,7 @@ impl Encode for EncMaybePrice {
     }
 }
 
-// Declares `in price` and records what both views hold on each call.
+// Needs `price` and records what both views hold on each call.
 unit!(ReadingJoin);
 impl Join for ReadingJoin {
     type Io<'a> = PriceIn<'a>;
@@ -227,7 +227,7 @@ fn registry() -> Arc<Registry> {
 }
 
 /// Runs one request through a plan the checks accept; returns the reply and
-/// what the `in price` readers saw, detached paths included.
+/// what the readers of `price` saw, detached paths included.
 async fn run(on_conflict: &str, links: &str, nodes: &str) -> (Status, String, Vec<(String, bool)>) {
     let text = format!(
         "[plans.p]\nroot = \"decode\"\nterminal = \"error\"\non_conflict = \"{on_conflict}\"\nlinks = [{links}]\n\
@@ -264,7 +264,7 @@ fn checks_reject(links: &str, nodes: &str) -> String {
 // keys every path brings after it. (A `Join`, which always waits, has no
 // `Done` to return: see the `forkline` crate's documentation.)
 #[tokio::test(start_paused = true)]
-async fn after_a_partial_join_a_key_one_path_writes_is_not_promised() {
+async fn after_a_partial_join_a_key_one_path_writes_is_not_guaranteed() {
     let links = r#""decode -> a", "decode -> b", "a -> j", "b -> j", "j -> encode""#;
     let price = "a = { module = \"Price\", config = { delay_ms = 50 } }\nb = { module = \"Noop\" }\n\
                  j = { module = \"Early\" }";
@@ -324,9 +324,9 @@ async fn a_failure_on_the_way_to_the_reply_fails_the_request() {
     assert!(all_present(&seen));
 }
 
-// `out` is a promise: a module that returns without keeping it fails.
+// A module that declares a key `engraved` and returns without it fails.
 #[tokio::test(start_paused = true)]
-async fn a_module_that_declares_out_but_does_not_write_fails() {
+async fn a_module_that_declares_engraved_but_does_not_write_fails() {
     let links = r#""decode -> a", "a -> encode""#;
     let nodes = "a = { module = \"Price\", config = { skip = true } }\nencode = { module = \"EncPrice\" }";
     let (status, body, _) = run("error", links, nodes).await;
@@ -352,7 +352,7 @@ async fn a_done_join_leaves_paths_that_also_lead_elsewhere_running() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_join_that_declares_out_but_does_not_write_fails() {
+async fn a_join_that_declares_engraved_but_does_not_write_fails() {
     let links = r#""decode -> a", "decode -> b", "a -> j", "b -> j", "j -> encode""#;
     let nodes = "a = { module = \"Noop\" }\nb = { module = \"Noop\" }\nj = { module = \"LazyJoin\" }\n\
                  encode = { module = \"EncPrice\" }";

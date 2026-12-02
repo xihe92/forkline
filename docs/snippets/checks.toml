@@ -71,15 +71,15 @@ error   = { module = "Fail" }
 # Reading a key -----------------------------------------------------------
 
 # Erasing it after its engraving.
-[plans.removed]
+[plans.erased_after]
 root = "decode"
 terminal = "error"
 time_budget_ms = 100
 links = ["decode -> set", "set -> clear", "clear -> total", "total -> encode"]
-[plans.removed.nodes]
+[plans.erased_after.nodes]
 decode = { module = "Start" }
 set    = { module = "WritePrice" }
-clear  = { module = "RemovePrice" }
+clear  = { module = "ErasePrice" }
 total  = { module = "ReadPrice" }
 encode = { module = "Answer" }
 error  = { module = "Fail" }
@@ -124,7 +124,7 @@ encode = { module = "Answer" }
 error  = { module = "Fail" }
 
 # A path that erases it while another engraves it, and they meet.
-[plans.fork_removes]
+[plans.fork_erases]
 root = "decode"
 terminal = "error"
 time_budget_ms = 100
@@ -133,10 +133,10 @@ links = [
   "list -> merge", "clear -> merge",
   "merge -> total", "total -> encode",
 ]
-[plans.fork_removes.nodes]
+[plans.fork_erases.nodes]
 decode = { module = "Start" }
 list   = { module = "WritePrice" }
-clear  = { module = "RemovePrice" }
+clear  = { module = "ErasePrice" }
 merge  = { module = "Merge" }
 total  = { module = "ReadPrice" }
 encode = { module = "Answer" }
@@ -321,7 +321,7 @@ links = [
 [plans.tentative_first.nodes]
 decode  = { module = "Start" }
 draft   = { module = "DraftPrice" }
-clear   = { module = "RemovePrice" }
+clear   = { module = "ErasePrice" }
 redraft = { module = "DraftPrice" }
 set     = { module = "WritePrice" }
 total   = { module = "ReadPrice" }

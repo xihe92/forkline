@@ -30,7 +30,7 @@ pub struct PlanDescription {
     pub nodes: Vec<NodeDescription>,
     /// Every link, in the plan's order per source node.
     pub edges: Vec<EdgeDescription>,
-    /// Every key the plan uses: its type, and the nodes that write, remove
+    /// Every key the plan uses: its type, and the nodes that write, erase
     /// and read it.
     pub keys: Vec<KeyLineage>,
     /// Leaves other than the encode node and the terminal: paths that keep
@@ -103,7 +103,7 @@ pub struct KeyLineage {
     /// Nodes that declare it `engraved` or `tentative`.
     pub written_by: Vec<String>,
     /// Nodes that declare it `erased`.
-    pub removed_by: Vec<String>,
+    pub erased_by: Vec<String>,
     /// Nodes that declare it `read`.
     pub read_by: Vec<String>,
 }
@@ -131,13 +131,13 @@ pub fn describe(plan: &CompiledPlan, options: DescribeOptions) -> PlanDescriptio
                 key: key.clone(),
                 type_name: short_type_name(type_path),
                 written_by: Vec::new(),
-                removed_by: Vec::new(),
+                erased_by: Vec::new(),
                 read_by: Vec::new(),
             });
             let me = node.name.to_string();
             match spec.access {
                 Access::Engraved | Access::Tentative => entry.written_by.push(me),
-                Access::Erased => entry.removed_by.push(me),
+                Access::Erased => entry.erased_by.push(me),
                 Access::Read | Access::ReadOpt => entry.read_by.push(me),
             }
             contract.push(ContractKey {

@@ -71,7 +71,7 @@ of eight:
 | `read key: Option<T>` | reads it if it is there | is unchanged |
 | `engraved` | writes it, every time | is there, and nothing writes it again |
 | `tentative` | may set or change it, or leave it alone | may or may not be there |
-| `erased` | removes it, and may read it first | is gone |
+| `erased` | erases it, and may read it first | is gone |
 
 - **Written once.** An engraved key is checked when the plan loads: no
   write of it may come after the engraving, or run in the same request and
@@ -83,7 +83,7 @@ of eight:
   `choice_cases`. The message names both writers and where they meet.
 - **A simpler data check.** Only an engraving makes a key sure to be there,
   and nothing can change it after, so the data check no longer has rules for
-  removals, `on_conflict = "drop"` conflicts, or one write reaching a join
+  erasures, `on_conflict = "drop"` conflicts, or one write reaching a join
   along two routes. Its rare over-strict rejections under `"drop"` are gone;
   `on_conflict` now only decides what happens at run time when tentative or
   erased keys conflict.
@@ -94,10 +94,17 @@ of eight:
   same and names the key (`TestError::Missing`). A terminal may only read
   keys as an `Option`, since it can run after a failure anywhere; the plan
   checks reject one that needs a key.
-- **Removal is its own word.** `tentative` has no `unset_` method; only
-  `erased` removes. A module that sets a key in some requests and removes it
-  in others becomes two nodes on the arms of a branch, or writes the key
-  tentatively as an `Option`.
+- **Erasing is its own word.** Only `erased` erases a key, with
+  `erase_key()` (was `unset_key()`); `tentative` has no such method. A
+  module that sets a key in some requests and erases it in others becomes
+  two nodes on the arms of a branch, or writes the key tentatively as an
+  `Option`.
+- **One vocabulary in the API.** `Access::engraves` and `Access::erases`
+  (were `promises` and `removes`), `forkline_core::missing_engraving` and
+  `missing_engraving_error` (were `unkept_promise` and
+  `unkept_promise_error`), `RequestMap::erase` (was `unset`), and the plan
+  description's key lineage says `erased_by` (was `removed_by`). Messages say
+  a node "erases" a key.
 - The old words are a compile error that lists the new ones. To migrate:
 
   | Old | New |
@@ -107,7 +114,7 @@ of eight:
   | `out key: T` | `engraved`, or `tentative` if another node writes the key later or alongside |
   | `inout key: T` | `engraved` on the key's last writer, otherwise `tentative` |
   | `unset`, `optunset` | `erased` |
-  | `outunset`, `inoutunset` | `tentative` if the node never removes the key; otherwise split it, as above |
+  | `outunset`, `inoutunset` | `tentative` if the node never erases the key; otherwise split it, as above |
 
   The plan description (`/admin/plans/{name}`, `graph --format json`) names
   the new words, with `read_optional` for `read key: Option<T>`. Plans and
@@ -145,9 +152,9 @@ of eight:
   every request that gets there wrote it: after a fork, written on any path;
   after a branch, on every arm; after a multibranch, before it (it may choose
   no arm). Before, it took the union everywhere, so a plan whose node read a
-  key with `in` after a branch that only one arm wrote loaded, and failed at
+  key it needs after a branch that only one arm wrote loaded, and failed at
   run time. Such plans are now rejected, and the message names the path that
-  doesn't write the key, or the node that may remove it.
+  doesn't write the key, or the node that may erase it.
 - Joins and the terminal are counted in `forkline_node_duration_seconds`
   like path nodes: one join observation per arriving path, one terminal
   observation per failed request. The graph page showed them as idle.
@@ -184,16 +191,12 @@ of eight:
   warnings (`forkline_plan::describe`). Node `config` tables are left out
   unless `[admin] show_config = true`. Descriptions are built once per
   snapshot.
-- Two more access words: `outunset` (set or remove) and `inoutunset` (read,
-  set, change or remove). With `optunset`, every combination of an access
-  word with removal exists. Nodes after one can't rely on the key.
-- A sixth access word, `optunset`: read the key if present, then remove it.
-  It is for a join that folds each path's value of a key into another key;
-  removing the key makes the join's change win over the paths', so they
-  don't conflict. The book's notify example now has every channel write the
-  same `receipt` key, with no renames.
-- `interface!` generates `key_or_default()` for `inout` keys whose type has
-  `Default`: mutable access that stores the default first if the key is
+- The book's notify example has every channel write the same `receipt`
+  key, with no renames; the join folds each path's receipt into a list and
+  erases `receipt`, so its change wins over the paths' and they don't
+  conflict.
+- `interface!` generates `key_or_default()` for `engraved` and `tentative`
+  keys whose type has `Default`: mutable access that stores the default first if the key is
   absent, like `HashMap::entry(k).or_default()`.
 - Plans get load-time warnings, logged at load and reload and printed by
   `check` (`CompiledPlan::warnings`). The first: a branch on the only route
@@ -342,21 +345,22 @@ of eight:
 - A join no longer reports a false conflict when the inner paths of a nested
   fork reach an outer join directly: a change made before the inner fork
   counted once per inner path. Paths that hold the same value (inherited from
-  one change, or the key removed on each) now count as one change. Before,
+  one change, or the key erased on each) now count as one change. Before,
   the request failed with `merge_conflict`, or with `on_conflict = "drop"`
-  the key was silently removed.
+  the key was silently dropped.
 - The plan data check missed ways a key can be absent where paths meet, so
-  plans that could read a missing `in` key were accepted: a fork path that
-  removes the key, while another writes it; two fork paths that write it
-  under `on_conflict = "drop"` (a conflict removes it); a conflict dropped
+  plans that could read a missing key a node needs were accepted: a fork
+  path that erases the key, while another writes it; two fork paths that
+  write it under `on_conflict = "drop"` (a conflict drops it); a conflict dropped
   inside a fork arm; and a fork path that writes it but may stop at a branch
   or multibranch before the join. The check now follows the merge rules key
   by key, and accepts, as it should, a key every arm of a multibranch writes
   (with no arm chosen, the join doesn't run) and joins fed twice by one write.
   A node that isn't a join, where only one path arrives, needs the key on
   every incoming link.
-- Five more ways module code could break the promise that an `in` key is
-  there, each in a plan the checks accepted (`crates/forkline-engine/tests/promises.rs`):
+- Five more ways module code could break the guarantee that a key a node
+  needs is there, each in a plan the checks accepted
+  (`crates/forkline-engine/tests/guarantees.rs`):
   - **Breaking:** `Join::on_path` takes the path's view by shared reference,
     `path: &FooIo<'_>`. A join that wrote into the path's view, instead of
     `merged`, made each arrival's write a separate change: every request
@@ -372,22 +376,22 @@ of eight:
   - `Done` cancelled every running path that could reach the join, including
     paths that also led elsewhere, so another join lost what they brought.
     It now cancels only the paths that lead to this join alone.
-  - A join's own `in` keys were checked against the merged result, but
+  - A join's own required reads were checked against the merged result, but
     `on_path` runs before the merge. They must now be on every incoming link
     and where the paths parted.
   - A failure on a detached path ended that path only, so a detached join
     after it fired without it. It now stops every join the failed path could
     have reached.
-  - **Breaking:** a module that declares a key `out` or `inout` and returns
+  - **Breaking:** a module that declares a key `engraved` and returns
     without it fails (`ErrorKind::Module`), in the engine and the testkit.
-    Declare a key written only sometimes `outunset`.
+    Declare a key written only sometimes `tentative`.
 - An ordinary node fed by two arms of a branch nested inside another
   branch's arm was rejected as a place two paths meet, though only one path
   can arrive.
 - The data check rejected some plans whose reads always find their key,
   where telling needs knowing which arm a branch took past where its arms
   meet (say, a branch whose arms feed two joins, one feeding the other). When
-  its rules reject an `in` read, it now tries each combination of the branch
+  its rules reject a read, it now tries each combination of the branch
   and multibranch choices before the read, and rejects it only if one leaves
   the key missing. The message names that combination: "reads `price`, but
   when `route` picks `express`, nothing on the way writes it". A new plan

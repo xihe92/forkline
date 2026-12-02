@@ -290,7 +290,7 @@ enum Effect {
     Engrave,
     /// Writes it, or leaves it alone.
     Tentative,
-    /// Removes it.
+    /// Erases it.
     Erase,
 }
 

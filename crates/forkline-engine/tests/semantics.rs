@@ -2,7 +2,7 @@
 //! through the engine and through a small reference model of the documented
 //! semantics, request by request. The model shares no code with the engine.
 //!
-//! What a plan can contain: nodes that set, change in place or remove keys,
+//! What a plan can contain: nodes that set, change in place or erase keys,
 //! or fail; forks (with or without `spawn`, with detached arms, with or
 //! without a join of their own, or with their paths going straight on to an
 //! enclosing join); branches with and without a join; multibranches choosing
@@ -18,7 +18,7 @@
 //! - a join merges the paths that arrive against the map at its owning
 //!   divergence point: keys the join wrote keep its value; keys no path
 //!   changed keep the base's; keys changed on paths that all hold the same
-//!   value (the same change, or all removed) take it; other keys are
+//!   value (the same change, or all erased) take it; other keys are
 //!   conflicts, failing the request or dropped;
 //! - "changed" means changed since the owning divergence point, including
 //!   changes made before an inner fork whose paths go straight on;
@@ -62,8 +62,8 @@ enum Op {
     Set,
     /// `k_mut()` and push `id`; nothing if the key is absent.
     Change,
-    /// `unset_k()`.
-    Remove,
+    /// `erase_k()`.
+    Erase,
 }
 
 #[derive(Deserialize)]
@@ -76,10 +76,10 @@ struct StepConfig {
 }
 
 /// Applies one operation to one key of a step's view. A key the step
-/// removes is `erased` in its contract and is never set or changed there; any
+/// erases is `erased` in its contract and is never set or changed there; any
 /// other key it touches is `tentative`.
 macro_rules! on {
-    (tentative, $io:ident, $set:ident, $mut_:ident, $unset:ident, $op:expr, $id:expr) => {
+    (tentative, $io:ident, $set:ident, $mut_:ident, $erase:ident, $op:expr, $id:expr) => {
         match $op {
             Op::Set => $io.$set(vec![$id]),
             Op::Change => {
@@ -87,13 +87,13 @@ macro_rules! on {
                     v.push($id);
                 }
             }
-            Op::Remove => unreachable!("a tentative key is never removed"),
+            Op::Erase => unreachable!("a tentative key is never erased"),
         }
     };
-    (erased, $io:ident, $set:ident, $mut_:ident, $unset:ident, $op:expr, $id:expr) => {
+    (erased, $io:ident, $set:ident, $mut_:ident, $erase:ident, $op:expr, $id:expr) => {
         match $op {
-            Op::Remove => $io.$unset(),
-            Op::Set | Op::Change => unreachable!("an erased key is only removed"),
+            Op::Erase => $io.$erase(),
+            Op::Set | Op::Change => unreachable!("an erased key is only erased"),
         }
     };
 }
@@ -124,10 +124,10 @@ macro_rules! steps {
                 }
                 for &(key, op) in &self.0.ops {
                     match key {
-                        0 => on!($w0, io, set_k0, k0_mut, unset_k0, op, self.0.id),
-                        1 => on!($w1, io, set_k1, k1_mut, unset_k1, op, self.0.id),
-                        2 => on!($w2, io, set_k2, k2_mut, unset_k2, op, self.0.id),
-                        _ => on!($w3, io, set_k3, k3_mut, unset_k3, op, self.0.id),
+                        0 => on!($w0, io, set_k0, k0_mut, erase_k0, op, self.0.id),
+                        1 => on!($w1, io, set_k1, k1_mut, erase_k1, op, self.0.id),
+                        2 => on!($w2, io, set_k2, k2_mut, erase_k2, op, self.0.id),
+                        _ => on!($w3, io, set_k3, k3_mut, erase_k3, op, self.0.id),
                     }
                 }
                 Ok(())
@@ -155,28 +155,28 @@ steps!(
     StepEEEE StepEEEEIo [erased erased erased erased],
 );
 
-/// The step module for `ops`: a key it removes is erased, any other tentative.
+/// The step module for `ops`: a key it erases is declared `erased`, any other `tentative`.
 fn step_module(ops: &[(usize, Op)]) -> String {
     let letters: String =
-        (0..KEYS).map(|k| if ops.iter().any(|&(key, op)| key == k && op == Op::Remove) { 'E' } else { 'T' }).collect();
+        (0..KEYS).map(|k| if ops.iter().any(|&(key, op)| key == k && op == Op::Erase) { 'E' } else { 'T' }).collect();
     format!("Step{letters}")
 }
 
-/// Drops sets and changes of a key the same step removes: a key has one
-/// access word in a contract, so a step either removes a key or writes it.
+/// Drops sets and changes of a key the same step erases: a key has one
+/// access word in a contract, so a step either erases a key or writes it.
 fn one_word_per_key(mut ops: Vec<(usize, Op)>) -> Vec<(usize, Op)> {
-    let removed: Vec<usize> = ops.iter().filter(|(_, op)| *op == Op::Remove).map(|(k, _)| *k).collect();
-    ops.retain(|(k, op)| *op == Op::Remove || !removed.contains(k));
+    let erased: Vec<usize> = ops.iter().filter(|(_, op)| *op == Op::Erase).map(|(k, _)| *k).collect();
+    ops.retain(|(k, op)| *op == Op::Erase || !erased.contains(k));
     ops
 }
 
 /// Sets a key of the full view (the joins only set).
 fn apply(io: &mut Keys<'_>, key: usize, op: Op, id: u32) {
     match key {
-        0 => on!(tentative, io, set_k0, k0_mut, unset_k0, op, id),
-        1 => on!(tentative, io, set_k1, k1_mut, unset_k1, op, id),
-        2 => on!(tentative, io, set_k2, k2_mut, unset_k2, op, id),
-        _ => on!(tentative, io, set_k3, k3_mut, unset_k3, op, id),
+        0 => on!(tentative, io, set_k0, k0_mut, erase_k0, op, id),
+        1 => on!(tentative, io, set_k1, k1_mut, erase_k1, op, id),
+        2 => on!(tentative, io, set_k2, k2_mut, erase_k2, op, id),
+        _ => on!(tentative, io, set_k3, k3_mut, erase_k3, op, id),
     }
 }
 
@@ -358,7 +358,7 @@ enum Sp {
 }
 
 fn work() -> impl Strategy<Value = Work> {
-    let op = prop_oneof![Just(Op::Set), Just(Op::Change), Just(Op::Remove)];
+    let op = prop_oneof![Just(Op::Set), Just(Op::Change), Just(Op::Erase)];
     (vec((0..KEYS, op), 0..3), proptest::bool::weighted(0.03), 0u64..3).prop_map(|(ops, fail, delay_ms)| Work {
         ops: one_word_per_key(ops),
         fail,
@@ -403,7 +403,7 @@ fn shape() -> impl Strategy<Value = Sp> {
 
 // ------------------------------------------------------------------- model
 
-/// One key's value in the model: its contents, or removed, and the id of the
+/// One key's value in the model: its contents, or erased, and the id of the
 /// change that made it (two paths agree when they hold the same change).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Val {
@@ -494,7 +494,7 @@ impl Builder {
                             t.keys[key] = Val { contents: Some(v), change: self.change() };
                         }
                     }
-                    Op::Remove => t.keys[key] = Val { contents: None, change: self.change() },
+                    Op::Erase => t.keys[key] = Val { contents: None, change: self.change() },
                 }
             }
             Some(t)

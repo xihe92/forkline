@@ -18,7 +18,7 @@
 //! nearest node every route to it passes through), with the merge rules: a
 //! key the join wrote keeps its value, a key no path changed since the owner
 //! keeps the owner's, a key the arriving paths changed to the same change or
-//! all removed takes that, and anything else is a conflict. A failure, or a
+//! all erased takes that, and anything else is a conflict. A failure, or a
 //! conflict under "error", fails the request if the node can reach the reply;
 //! otherwise it ends that path and stops every join it could reach, which
 //! then never fires.
@@ -58,7 +58,7 @@ interface! {
 enum Op {
     Set,
     Change,
-    Remove,
+    Erase,
 }
 
 fn show(v: Option<&Vec<u32>>) -> String {
@@ -91,21 +91,21 @@ struct StepConfig {
 }
 
 /// Applies one operation to one key of a step's view. A key the step
-/// doesn't touch is read only; one it removes is `erased`; one it only sets,
+/// doesn't touch is read only; one it erases is `erased`; one it only sets,
 /// when the step engraves, is `engraved`; any other it touches is
 /// `tentative`. A contract has one word per key.
 macro_rules! on {
-    (read, $io:ident, $set:ident, $mut_:ident, $unset:ident, $op:expr, $id:expr) => {{
+    (read, $io:ident, $set:ident, $mut_:ident, $erase:ident, $op:expr, $id:expr) => {{
         let _ = $op;
         unreachable!("a step reads only the keys it doesn't touch")
     }};
-    (erased, $io:ident, $set:ident, $mut_:ident, $unset:ident, $op:expr, $id:expr) => {
+    (erased, $io:ident, $set:ident, $mut_:ident, $erase:ident, $op:expr, $id:expr) => {
         match $op {
-            Op::Remove => $io.$unset(),
-            Op::Set | Op::Change => unreachable!("an erased key is only removed"),
+            Op::Erase => $io.$erase(),
+            Op::Set | Op::Change => unreachable!("an erased key is only erased"),
         }
     };
-    ($writes:ident, $io:ident, $set:ident, $mut_:ident, $unset:ident, $op:expr, $id:expr) => {
+    ($writes:ident, $io:ident, $set:ident, $mut_:ident, $erase:ident, $op:expr, $id:expr) => {
         match $op {
             Op::Set => $io.$set(vec![$id]),
             Op::Change => {
@@ -113,7 +113,7 @@ macro_rules! on {
                     v.push($id);
                 }
             }
-            Op::Remove => unreachable!("only an erased key is removed"),
+            Op::Erase => unreachable!("only an erased key is erased"),
         }
     };
 }
@@ -149,9 +149,9 @@ macro_rules! steps {
                     }
                     for &(key, op) in &self.0.ops {
                         match key {
-                            0 => on!($w0, io, set_k0, k0_mut, unset_k0, op, self.0.id),
-                            1 => on!($w1, io, set_k1, k1_mut, unset_k1, op, self.0.id),
-                            _ => on!($w2, io, set_k2, k2_mut, unset_k2, op, self.0.id),
+                            0 => on!($w0, io, set_k0, k0_mut, erase_k0, op, self.0.id),
+                            1 => on!($w1, io, set_k1, k1_mut, erase_k1, op, self.0.id),
+                            _ => on!($w2, io, set_k2, k2_mut, erase_k2, op, self.0.id),
                         }
                     }
                     Ok(())
@@ -233,7 +233,7 @@ steps!(
     StepGGG StepGGGIo [engraved Vec<u32>, engraved Vec<u32>, engraved Vec<u32>],
 );
 
-/// The step module for `ops`: per key, `N` untouched, `E` removed, `G`
+/// The step module for `ops`: per key, `N` untouched, `E` erased, `G`
 /// engraved (only set, when `engrave`), `T` otherwise.
 fn step_module(ops: &[(usize, Op)], engrave: bool) -> String {
     let letters: String = (0..KEYS)
@@ -241,7 +241,7 @@ fn step_module(ops: &[(usize, Op)], engrave: bool) -> String {
             let on_k: Vec<Op> = ops.iter().filter(|(key, _)| *key == k).map(|(_, op)| *op).collect();
             if on_k.is_empty() {
                 'N'
-            } else if on_k.contains(&Op::Remove) {
+            } else if on_k.contains(&Op::Erase) {
                 'E'
             } else if engrave && on_k.iter().all(|op| *op == Op::Set) {
                 'G'
@@ -253,11 +253,11 @@ fn step_module(ops: &[(usize, Op)], engrave: bool) -> String {
     format!("Step{letters}")
 }
 
-/// Drops sets and changes of a key the same step removes: a key has one
-/// access word in a contract, so a step either removes a key or writes it.
+/// Drops sets and changes of a key the same step erases: a key has one
+/// access word in a contract, so a step either erases a key or writes it.
 fn one_word_per_key(mut ops: Vec<(usize, Op)>) -> Vec<(usize, Op)> {
-    let removed: Vec<usize> = ops.iter().filter(|(_, op)| *op == Op::Remove).map(|(k, _)| *k).collect();
-    ops.retain(|(k, op)| *op == Op::Remove || !removed.contains(k));
+    let erased: Vec<usize> = ops.iter().filter(|(_, op)| *op == Op::Erase).map(|(k, _)| *k).collect();
+    ops.retain(|(k, op)| *op == Op::Erase || !erased.contains(k));
     ops
 }
 
@@ -539,7 +539,7 @@ impl Graph {
 }
 
 fn op() -> impl Strategy<Value = (usize, Op)> {
-    (0..KEYS, prop_oneof![Just(Op::Set), Just(Op::Change), Just(Op::Remove)])
+    (0..KEYS, prop_oneof![Just(Op::Set), Just(Op::Change), Just(Op::Erase)])
 }
 
 fn graph() -> impl Strategy<Value = Graph> {
@@ -715,7 +715,7 @@ fn model(g: &Graph) -> (Result<String, ()>, Vec<String>) {
                                         t.keys[key] = Val { contents: Some(c), change: change() };
                                     }
                                 }
-                                Op::Remove => t.keys[key] = Val { contents: None, change: change() },
+                                Op::Erase => t.keys[key] = Val { contents: None, change: change() },
                             }
                         }
                         outputs[v].push(t);

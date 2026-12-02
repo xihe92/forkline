@@ -24,18 +24,18 @@ use serde::Deserialize;
 enum Change {
     Keep,
     Set(i64),
-    Unset,
+    Erase,
 }
 
 fn change() -> impl Strategy<Value = Change> {
-    prop_oneof![4 => Just(Change::Keep), 2 => (0i64..4).prop_map(Change::Set), 1 => Just(Change::Unset)]
+    prop_oneof![4 => Just(Change::Keep), 2 => (0i64..4).prop_map(Change::Set), 1 => Just(Change::Erase)]
 }
 
 fn apply(map: &mut RequestMap, slot: u32, c: Change) {
     match c {
         Change::Keep => {}
         Change::Set(v) => map.set(slot, v),
-        Change::Unset => map.unset(slot),
+        Change::Erase => map.erase(slot),
     }
 }
 
@@ -43,7 +43,7 @@ fn result_of(base: Option<i64>, c: Change) -> Option<i64> {
     match c {
         Change::Keep => base,
         Change::Set(v) => Some(v),
-        Change::Unset => None,
+        Change::Erase => None,
     }
 }
 
@@ -96,9 +96,9 @@ proptest! {
                 match writers.as_slice() {
                     [] => Some(base[slot]),
                     [only] => Some(result_of(base[slot], *only)),
-                    // Every path removed it: they agree. (Each `Set` makes a
+                    // Every path erased it: they agree. (Each `Set` makes a
                     // new value, so two sets always conflict.)
-                    many if many.iter().all(|c| matches!(c, Change::Unset)) => Some(None),
+                    many if many.iter().all(|c| matches!(c, Change::Erase)) => Some(None),
                     _ => {
                         expected_conflicts.push(s);
                         drop.then_some(None)

@@ -22,9 +22,9 @@ pub struct ExecPlan {
     /// there exists only to reach the join, so the join's `Done` cancels it.
     /// Empty for other nodes.
     pub(crate) only_to: Vec<FixedBitSet>,
-    /// For each node, the slots it must leave in the map (declared
-    /// `engraved`), with each one's index in its contract.
-    pub(crate) promised: Vec<Box<[(forkline_core::Slot, usize)]>>,
+    /// For each node, the slots it engraves, with each one's index in its
+    /// contract.
+    pub(crate) engraved: Vec<Box<[(forkline_core::Slot, usize)]>>,
     /// The encode node.
     pub(crate) encode: Option<NodeId>,
     /// Metric handles.
@@ -96,7 +96,7 @@ impl ExecPlan {
         let names: Vec<&str> = compiled.nodes.iter().map(|n| &*n.name).collect();
         let metrics = std::sync::Arc::new(crate::metrics_handles::PlanMetrics::new(&compiled.name, &names));
         let slow = std::sync::Arc::new(crate::slow_poll::SlowPoll::new(Some(crate::slow_poll::DEFAULT_SLOW_POLL)));
-        let promised = compiled
+        let engraved = compiled
             .nodes
             .iter()
             .map(|node| {
@@ -104,12 +104,12 @@ impl ExecPlan {
                     .iter()
                     .zip(node.slots.iter())
                     .enumerate()
-                    .filter(|(_, (spec, _))| spec.access.promises())
+                    .filter(|(_, (spec, _))| spec.access.engraves())
                     .map(|(k, (_, &slot))| (slot, k))
                     .collect()
             })
             .collect();
-        Self { compiled, reach, owner, owned_joins, only_to, promised, encode, metrics, slow }
+        Self { compiled, reach, owner, owned_joins, only_to, engraved, encode, metrics, slow }
     }
 
     /// Share an engine's slow-poll setting.
@@ -118,10 +118,10 @@ impl ExecPlan {
         self
     }
 
-    /// The first key `node` promised to leave in `map` that isn't there.
-    pub(crate) fn unkept_promise(&self, node: NodeId, map: &RequestMap) -> Option<&'static KeySpec> {
-        let promised = self.promised.get(node)?;
-        let &(_, k) = promised.iter().find(|&&(slot, _)| !map.contains(slot))?;
+    /// The first key `node` engraves that `map` doesn't hold.
+    pub(crate) fn missing_engraving(&self, node: NodeId, map: &RequestMap) -> Option<&'static KeySpec> {
+        let engraved = self.engraved.get(node)?;
+        let &(_, k) = engraved.iter().find(|&&(slot, _)| !map.contains(slot))?;
         self.compiled.node(node)?.contract.get(k)
     }
 

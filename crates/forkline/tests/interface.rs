@@ -76,8 +76,8 @@ fn each_word_says_what_the_checks_rely_on() {
     let all = [Access::Read, Access::ReadOpt, Access::Engraved, Access::Tentative, Access::Erased];
     let only = |f: fn(Access) -> bool| all.into_iter().filter(|a| f(*a)).collect::<Vec<_>>();
     assert_eq!(only(Access::requires), [Access::Read]);
-    assert_eq!(only(Access::promises), [Access::Engraved]);
-    assert_eq!(only(Access::removes), [Access::Erased]);
+    assert_eq!(only(Access::engraves), [Access::Engraved]);
+    assert_eq!(only(Access::erases), [Access::Erased]);
     assert_eq!(only(Access::writes), [Access::Engraved, Access::Tentative, Access::Erased]);
     let names: Vec<_> = all.iter().map(ToString::to_string).collect();
     assert_eq!(names, ["read", "read Option", "engraved", "tentative", "erased"]);
@@ -104,7 +104,7 @@ fn accessors_read_and_write_through_the_bound_slots() {
     io.summary_mut().unwrap().push('b');
     io.set_first(true);
     assert_eq!(io.scratch(), Some(&vec![1]), "erased reads first...");
-    io.unset_scratch(); // ...and removes
+    io.erase_scratch(); // ...and erases
     assert_eq!(io.receipt().map(String::as_str), Some("r"));
 
     assert_eq!(map.get::<String>(3).map(String::as_str), Some("ab"));

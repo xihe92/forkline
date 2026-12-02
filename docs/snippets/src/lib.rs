@@ -316,7 +316,7 @@ impl Module for Notify {
 
 // ANCHOR: join
 forkline::interface! {
-    /// The join folds each path's receipt into the list, then removes it.
+    /// The join folds each path's receipt into the list, then erases it.
     pub struct ReceiptsIo {
         erased   receipt:  String,
         engraved receipts: Vec<String>,
@@ -341,9 +341,9 @@ impl Join for Receipts {
             all.extend(path.receipt().cloned());
             all.sort(); // paths arrive in any order
         }
-        // Every path wrote `receipt`; removing it here makes the join's
+        // Every path wrote `receipt`; erasing it here makes the join's
         // change win, so the paths' receipts don't conflict.
-        merged.unset_receipt();
+        merged.erase_receipt();
         Ok(())
     }
 }

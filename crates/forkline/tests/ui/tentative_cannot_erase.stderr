@@ -1,0 +1,18 @@
+error[E0599]: no method named `erase_discount` found for struct `Io<'__fl>` in the current scope
+ --> tests/ui/tentative_cannot_erase.rs:8:8
+  |
+1 | / forkline::interface! {
+2 | |     pub struct Io {
+3 | |         tentative discount: i64,
+4 | |     }
+5 | | }
+  | |_- method `erase_discount` not found for this struct
+...
+8 |       io.erase_discount(); // only an `erased` key can be erased
+  |          ^^^^^^^^^^^^^^
+  |
+help: there is a method `discount` with a similar name
+  |
+8 -     io.erase_discount(); // only an `erased` key can be erased
+8 +     io.discount(); // only an `erased` key can be erased
+  |
