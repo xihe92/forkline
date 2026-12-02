@@ -529,7 +529,7 @@ fn check_data_flow(
         kind: &kind,
     };
 
-    check_written_once(name, graph, &flow, &order, &kind, plan.choice_cases, &contract, &slots, keys, diags);
+    check_written_once(name, graph, &flow, &order, &kind, &partial, plan.choice_cases, &contract, &slots, keys, diags);
 
     let (seen, left) = data.available(graph, &flow, &kind);
     for &i in &order {
@@ -612,6 +612,7 @@ fn check_written_once<'s>(
     flow: &Flow<'_>,
     order: &[usize],
     kind: &dyn Fn(usize) -> Option<NodeKind>,
+    partial: &dyn Fn(usize) -> bool,
     cap: usize,
     contract: &dyn Fn(usize) -> &'static [KeySpec],
     slots: &dyn Fn(usize) -> &'s [Slot],
@@ -644,7 +645,7 @@ fn check_written_once<'s>(
                 if w == e || reported.contains(&(e.min(w), e.max(w))) {
                     continue;
                 }
-                let Some(found) = clash(graph, flow, &flow.idom, order, &kinds, e, w) else {
+                let Some(found) = clash(graph, flow, &flow.idom, order, &kinds, partial, e, w) else {
                     continue;
                 };
                 // Confirm it with each combination of the choices around the
@@ -658,7 +659,8 @@ fn check_written_once<'s>(
                         each_case(graph, order, kind, &|case| case.leading_to_any(&around), cap, &mut |case, kind| {
                             let case_flow = Flow::new(case, order);
                             let case_kinds: Vec<Option<NodeKind>> = (0..n).map(kind).collect();
-                            clash(case, &case_flow, &flow.idom, order, &case_kinds, e, w).map(|_| String::new())
+                            clash(case, &case_flow, &flow.idom, order, &case_kinds, partial, e, w)
+                                .map(|_| String::new())
                         })
                     }
                 };
@@ -714,12 +716,14 @@ enum Clash {
 /// Whether `w`, another write of the key engraved at `e`, may clash with it
 /// in `graph` (the whole plan, or what a case leaves of it). `owners` are
 /// the joins' owners in the whole plan, where they merge at run time.
+#[allow(clippy::too_many_arguments)]
 fn clash(
     graph: &PlanGraph,
     flow: &Flow<'_>,
     owners: &[Option<usize>],
     order: &[usize],
     kinds: &[Option<NodeKind>],
+    partial: &dyn Fn(usize) -> bool,
     e: usize,
     w: usize,
 ) -> Option<Clash> {
@@ -728,7 +732,7 @@ fn clash(
         return None;
     }
     if flow.reach[w].contains(e) {
-        return flow.bypass_meets(w, e, owners, order, kinds).map(Clash::Round);
+        return flow.bypass_meets(w, e, owners, order, kinds, partial).map(Clash::Round);
     }
     if flow.reach[e].contains(w) {
         return Some(Clash::After);
@@ -1202,10 +1206,10 @@ impl<'g> Flow<'g> {
 
     /// Where a value written at `w`, which reaches `e`, can also go round `e`
     /// and arrive at a join in the same request as `e`'s own value, as a
-    /// change: the first node reachable from `e`, and from `w` without
-    /// passing `e`, whose owner comes before `w`, and where a path from each
-    /// side can both arrive. `e` may run by routes that don't pass `w`, so
-    /// every route from the root counts.
+    /// change: the first join reachable from `e` whose owner comes before
+    /// `w`, where a path that may bring `e`'s value and a path that may still
+    /// hold `w`'s can both arrive. `e` may run by routes that don't pass `w`,
+    /// so every route from the root counts.
     fn bypass_meets(
         &self,
         w: usize,
@@ -1213,31 +1217,52 @@ impl<'g> Flow<'g> {
         owners: &[Option<usize>],
         order: &[usize],
         kinds: &[Option<NodeKind>],
+        partial: &dyn Fn(usize) -> bool,
     ) -> Option<usize> {
         let n = self.graph.names.len();
-        let mut round = FixedBitSet::with_capacity(n);
-        let mut stack = vec![w];
-        round.insert(w);
-        while let Some(v) = stack.pop() {
-            for (c, _) in &self.graph.children[v] {
-                if *c != e && !round.put(*c) {
-                    stack.push(*c);
-                }
+        let kind = |x: usize| kinds.get(x).copied().flatten();
+        let before = |a: usize, b: usize| a != b && self.reach[a].contains(b);
+        let owner = |x: usize| (kind(x) == Some(NodeKind::Join)).then(|| owners.get(x).copied().flatten()).flatten();
+        // The nodes whose map may still hold `w`'s value: `e` replaces it,
+        // but a join may continue without `e`'s path, when a branch sends
+        // that path elsewhere or a partial join is done before it arrives.
+        let mut holds = FixedBitSet::with_capacity(n);
+        holds.insert(w);
+        for &x in order {
+            if x == w || x == e || !self.reach[w].contains(x) {
+                continue;
             }
+            let from_parent = self.graph.parents[x].iter().any(|&p| holds.contains(p));
+            let held = match owner(x) {
+                // Joins merge against the map at their owner. A value
+                // written after it arrives as a change, and goes on.
+                Some(o) if before(o, w) => from_parent,
+                // Written at or before the owner, it is in that map, unless
+                // `e`'s change replaces it there: always, at a join that
+                // waits for `e`'s path when it surely comes.
+                Some(o) => {
+                    let base = holds.contains(o);
+                    let replaced = !partial(x) && before(o, e) && {
+                        let via: Vec<usize> =
+                            self.graph.parents[x].iter().copied().filter(|&p| self.reach[e].contains(p)).collect();
+                        self.sure_to_reach(e, x, &via, &kind, partial, &mut vec![None; n])
+                    };
+                    base && !replaced
+                }
+                None => from_parent,
+            };
+            holds.set(x, held);
         }
         order.iter().copied().find(|&i| {
             // The join merges against the map where its paths part, at its
             // owner: a value written there or before it is no change.
-            let after_parting = owners.get(i).copied().flatten().is_some_and(|d| d != w && self.reach[d].contains(w));
-            after_parting && self.reach[e].contains(i) && round.contains(i) && {
+            let after_parting = owner(i).is_some_and(|d| before(d, w));
+            after_parting && self.reach[e].contains(i) && {
                 let parents = &self.graph.parents[i];
                 parents.iter().any(|&p| {
                     self.reach[e].contains(p)
                         && parents.iter().any(|&q| {
-                            q != p
-                                && round.contains(q)
-                                && !self.reach[e].contains(q)
-                                && self.both_arrive(self.graph.root, p, q, i, kinds).is_some()
+                            q != p && holds.contains(q) && self.both_arrive(self.graph.root, p, q, i, kinds).is_some()
                         })
                 })
             }
@@ -1246,13 +1271,14 @@ impl<'g> Flow<'g> {
 
     /// Whether a path starting at `from` arrives at `i` through a link from
     /// one of `via`, whatever the branches and multibranches on the way
-    /// choose.
+    /// choose. A path that reaches a node `dropped` names may go no further.
     fn sure_to_reach(
         &self,
         from: usize,
         i: usize,
         via: &[usize],
         kind: &dyn Fn(usize) -> Option<NodeKind>,
+        dropped: &dyn Fn(usize) -> bool,
         memo: &mut Vec<Option<bool>>,
     ) -> bool {
         if let Some(known) = memo[from] {
@@ -1260,7 +1286,7 @@ impl<'g> Flow<'g> {
         }
         let children = &self.graph.children[from];
         let gets_there = |c: usize, memo: &mut Vec<Option<bool>>| {
-            if c == i { via.contains(&from) } else { self.sure_to_reach(c, i, via, kind, memo) }
+            if c == i { via.contains(&from) } else { !dropped(c) && self.sure_to_reach(c, i, via, kind, dropped, memo) }
         };
         let sure = match kind(from) {
             // It may choose no arm.
@@ -1392,7 +1418,7 @@ impl<'g> Flow<'g> {
                             || ran(g)
                                 .into_iter()
                                 .chain(Some(started).filter(|&x| x != i))
-                                .any(|x| self.sure_to_reach(x, i, &with, m.kind, &mut vec![None; nodes]))
+                                .any(|x| self.sure_to_reach(x, i, &with, m.kind, &|_| false, &mut vec![None; nodes]))
                     })
                 };
                 out.set(key, brought);

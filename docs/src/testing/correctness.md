@@ -131,7 +131,12 @@ runs the default counts. The nightly run uses 100 times as many plans for
   no change where they meet, and a branch choice can keep two writes apart
   past where their paths seem to meet. Such a pair is now tried with each
   combination of choices before it is rejected, judged against each join's
-  owner in the whole plan, as the engine merges.
+  owner in the whole plan, as the engine merges. A nightly run then found a
+  third gap: the check assumed every node after the engraving holds the
+  engraved value, but a join can continue without the engraving's path (a
+  partial join done early, or a branch that sent the path elsewhere), so the
+  earlier value goes round through it. The check now follows, node by node,
+  whether the earlier value may still be there.
 - **The test itself** recognised the checks' errors by their wording, twice.
   Plans rejected with a new message were skipped, soundness check included,
   so a run that found nothing could mean nothing was checked. It now matches

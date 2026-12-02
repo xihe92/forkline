@@ -1229,6 +1229,47 @@ fn a_write_before_the_engraving_may_not_go_round_it_to_a_join() {
 }
 
 #[test]
+fn a_value_goes_round_the_engraving_through_a_join_that_may_continue_without_it() {
+    // `f` is a partial join: it may continue with `d`'s path before `s`'s
+    // arrives, so `d`'s value goes on through `x` and meets `s`'s at `j2`.
+    let links = r#""decode -> a", "decode -> d", "d -> s", "a -> j1", "s -> j1", "d -> f", "s -> f", "f -> x",
+                   "j1 -> j2", "x -> j2", "j2 -> encode""#;
+    let nodes = |f: &str| {
+        format!(
+            "a = {{ module = \"Noop\" }}\nd = {{ module = \"Draft\" }}\ns = {{ module = \"Work\" }}\n\
+             j1 = {{ module = \"J\" }}\nf = {{ module = \"{f}\" }}\nx = {{ module = \"Noop\" }}\nj2 = {{ module = \"J\" }}"
+        )
+    };
+    let e = flow_errors(links, &nodes("First"));
+    assert!(
+        e.iter().any(|m| m.contains(
+            "node `d`: writes `result_text` before `s` engraves it, and its value also \
+                                         goes round `s` to meet the engraved one at `j2`"
+        )),
+        "{e:?}"
+    );
+    // A join that waits for every path takes `s`'s value: nothing goes round.
+    let e = flow_errors(links, &nodes("J"));
+    assert!(!e.iter().any(|m| m.contains("engrave")), "{e:?}");
+
+    // The same when a branch after `s` may send its path away from `k`:
+    // then `k` continues with `d`'s value alone, which meets `s`'s at `j`.
+    let e = flow_errors(
+        r#""decode -> d", "decode -> z", "d -> s", "d -> k", "s -> pick", "pick -> k : x", "pick -> y : y",
+           "k -> j", "y -> j", "z -> j", "j -> encode""#,
+        "d = { module = \"Draft\" }\nz = { module = \"Noop\" }\ns = { module = \"Work\" }\nk = { module = \"J\" }\n\
+         pick = { module = \"Pick\" }\ny = { module = \"Noop\" }\nj = { module = \"J\" }",
+    );
+    assert!(
+        e.iter().any(|m| m.contains(
+            "node `d`: writes `result_text` before `s` engraves it, and its value also \
+                                         goes round `s` to meet the engraved one at `j`"
+        )),
+        "{e:?}"
+    );
+}
+
+#[test]
 fn a_value_written_before_the_paths_part_is_no_change_where_they_meet() {
     // `d`'s value is in the map at `f`, where the paths part, so the path
     // through `x` brings no change to `j`: only `e`'s engraving does.

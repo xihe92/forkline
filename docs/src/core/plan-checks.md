@@ -149,6 +149,12 @@ value it settles on, and a key the join writes keeps the join's value. After
 one, and only one could stay. A value written before the paths part, at or
 before the join's owner, is no change where they meet, and is fine.
 
+The value can also go round through a join after the engraving, when that
+join may continue without the engraving's path: a partial join done before
+that path arrives, or a join after a branch that sent it elsewhere. A join
+that waits for the engraving's path takes the engraved value, and nothing
+goes round it.
+
 ## Reading a key
 
 A key a node needs (`read price: i64`) must be in the map whenever the node

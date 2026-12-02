@@ -77,7 +77,8 @@ of eight:
   write of it may come after the engraving, or run in the same request and
   meet it at a join. Writes on different arms of one branch, on paths that
   never meet, and before the engraving are fine, unless the earlier value
-  also goes round the engraving to a join. Where the quick rules can't tell,
+  also goes round the engraving to a join, including through a join that
+  may continue without the engraving's path. Where the quick rules can't tell,
   each combination of branch choices around the two writes is tried, up to
   `choice_cases`. The message names both writers and where they meet.
 - **A simpler data check.** Only an engraving makes a key sure to be there,
