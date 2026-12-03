@@ -12,7 +12,7 @@ test can't pass a key of the wrong type, or leave out a key the module needs
 
 ```toml
 [dev-dependencies]
-forkline-testkit = { git = "https://github.com/xihe92/forkline" }
+forkline-testkit = "1.0.0-rc.2"
 tokio = { version = "1", features = ["macros", "rt"] }
 ```
 

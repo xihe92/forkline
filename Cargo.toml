@@ -4,23 +4,25 @@ members = ["crates/*", "examples/*", "docs/snippets"]
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "1.0.0-rc.1"
+version = "1.0.0-rc.2"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/xihe92/forkline"
-# Not on crates.io yet.
-publish = false
+homepage = "https://xihe92.github.io/forkline/"
+readme = "README.md"
+keywords = ["workflow", "dag", "pipeline", "http", "grpc"]
+categories = ["web-programming::http-server", "asynchronous", "network-programming"]
 
 [workspace.dependencies]
-forkline = { path = "crates/forkline" }
-forkline-core = { path = "crates/forkline-core" }
-forkline-engine = { path = "crates/forkline-engine" }
-forkline-macros = { path = "crates/forkline-macros" }
-forkline-plan = { path = "crates/forkline-plan" }
-forkline-server = { path = "crates/forkline-server" }
-forkline-services = { path = "crates/forkline-services" }
-forkline-testkit = { path = "crates/forkline-testkit" }
+forkline = { path = "crates/forkline", version = "=1.0.0-rc.2" }
+forkline-core = { path = "crates/forkline-core", version = "=1.0.0-rc.2" }
+forkline-engine = { path = "crates/forkline-engine", version = "=1.0.0-rc.2" }
+forkline-macros = { path = "crates/forkline-macros", version = "=1.0.0-rc.2" }
+forkline-plan = { path = "crates/forkline-plan", version = "=1.0.0-rc.2" }
+forkline-server = { path = "crates/forkline-server", version = "=1.0.0-rc.2" }
+forkline-services = { path = "crates/forkline-services", version = "=1.0.0-rc.2" }
+forkline-testkit = { path = "crates/forkline-testkit", version = "=1.0.0-rc.2" }
 
 arc-swap = "1"
 axum = "0.8"

@@ -1,66 +1,16 @@
 # Changelog
 
-## 1.0.0-rc.1 (2026-11-20)
+## 1.0.0-rc.2 (2026-12-02)
 
-First release candidate. Everything in the implementation plan is built;
-see "Before 1.0.0" for what remains.
+The first release on crates.io. Module contracts use new access words, so
+modules written for rc.1 need their `interface!` blocks updated (below).
 
-### Engine
-- Plans as TOML graphs: decode, module, branch, multibranch, fork (implicit),
-  join, encode and terminal nodes.
-- Load-time validation that reports every problem at once: graph rules,
-  module kinds by position, key types across modules, renames, module config,
-  services, and data flow (`in` keys written upstream on every path).
-- Scheduler: straight runs inline on the request's task; forks concurrent on
-  that task or spawned (`spawn = true`); joins fire once no live path can
-  reach them, or early on `Done`, which cancels the remaining paths.
-- Merge rules relative to the join's immediate dominator, with nested-fork
-  bookkeeping; `on_conflict = "error"` (default) or `"drop"`.
-- Deadlines (plan budget or a shorter inbound deadline), request-wide
-  cancellation, panic isolation, detached paths, subplans with a nesting limit.
-- Snapshots pinned per request; atomic reload; rollback over the last N
-  snapshots; stale-request shedding.
+### Published
+- The crates are on crates.io. Depend on them by version
+  (`forkline = "1.0.0-rc.2"`) instead of from Git. The `forkline*` crates
+  are released together and pin each other's exact version.
 
-### Services
-- `services.toml` with built-in `http` (reqwest) and `grpc` (tonic, raw
-  bytes) kinds plus kinds registered in code.
-- Layer stack: per-attempt timeout, budgeted retry, circuit breaker,
-  concurrency limit with optional shedding. Optional `tls` feature.
-- Services resolved while modules are built, so a missing or mistyped
-  service rejects the plan at load.
-- W3C `traceparent` / `tracestate` forwarded on outbound calls.
-
-### Server
-- HTTP (axum), gRPC (tonic, raw bytes, `grpc-timeout` honoured) and
-  length-delimited TCP (ordered pipelining) adapters.
-- Admin listener with IP allowlist: health, readiness, Prometheus metrics,
-  snapshot, reload, rollback. Reload also on SIGHUP and file change.
-- Red/green admission control with immediate refusal.
-- Graceful drain: readiness flip, drain timeout, then cut-off.
-- Features: `otlp` (trace export, inbound trace context), `console`
-  (tokio-console), `jemalloc`.
-
-### Tooling
-- `forkline-testkit` to run one module with typed inputs and mock services.
-- Property tests (merge rules, scheduling invariants), fuzz targets (plans,
-  configs, TCP frames), criterion benchmarks, a latency run, a soak script.
-- CI: fmt, clippy `-D warnings`, tests, MSRV 1.88, cargo-deny, feature
-  builds, a 10% benchmark-regression gate on pull requests, a short fuzz run.
-
-### Fixed during hardening
-- The first metrics exporter buffered every histogram sample until a scrape,
-  so memory grew with traffic (found by the soak test).
-
-### Dependency review
-- Metrics now use the official Prometheus client (`prometheus-client`,
-  maintained by the Prometheus project) instead of `metrics` and
-  `metrics-exporter-prometheus`. `/metrics` serves OpenMetrics text; metric
-  names are unchanged.
-- The admin allowlist parses networks with the standard library instead of
-  `ipnet`.
-- The `mimalloc` feature is removed; `jemalloc` (TiKV) remains.
-
-### Access words after rc.1 (**Breaking**)
+### Access words (**Breaking**)
 
 A contract now says what a node does to each key with four words, in place
 of eight:
@@ -121,7 +71,7 @@ of eight:
   their TOML files don't change.
 - `interface!` sees `Option<T>` in a type passed in by another macro.
 
-### After rc.1
+### Changes
 - The admin listener runs on its own Tokio runtime, on `forkline-admin`
   threads (`[admin] worker_threads`, default 2), so admin work never holds
   up a traffic thread (it still shares the machine's cores) and `/healthz`
@@ -324,7 +274,7 @@ of eight:
   crate declares `license` and `repository`. The repository is public at
   https://github.com/xihe92/forkline.
 
-### Fixes after rc.1
+### Fixes
 - A reload or rollback that removes a plan a listener serves is now rejected
   (`Engine::require_plans`, set when the server binds). Before, it was
   accepted and the route answered 404 "plan not loaded".
@@ -404,7 +354,7 @@ of eight:
   Before, it stayed alive until the first fork, or to the end of a plan with
   no fork, so a 1 MB request held 1 MB more than its parsed form (patch).
 
-### Tests after rc.1
+### Tests
 - Engine: failing and panicking joins, panics in every node kind including
   the error node, detached paths cancelled at the deadline, a multibranch
   that picks nothing, late arrivals at a fired join, the deadline between
@@ -468,6 +418,65 @@ of eight:
   runs to its end, since a closed and a half-closed connection look the same.
 
 ### Before 1.0.0
-- Decide whether to publish the crates on crates.io (`publish`).
 - Run `scripts/soak.sh` for 24 hours on production-like hardware.
 - Add `cargo semver-checks` to CI once the crates are published.
+
+## 1.0.0-rc.1 (2026-11-20)
+
+First release candidate. Everything in the implementation plan is built;
+see "Before 1.0.0" for what remains.
+
+### Engine
+- Plans as TOML graphs: decode, module, branch, multibranch, fork (implicit),
+  join, encode and terminal nodes.
+- Load-time validation that reports every problem at once: graph rules,
+  module kinds by position, key types across modules, renames, module config,
+  services, and data flow (`in` keys written upstream on every path).
+- Scheduler: straight runs inline on the request's task; forks concurrent on
+  that task or spawned (`spawn = true`); joins fire once no live path can
+  reach them, or early on `Done`, which cancels the remaining paths.
+- Merge rules relative to the join's immediate dominator, with nested-fork
+  bookkeeping; `on_conflict = "error"` (default) or `"drop"`.
+- Deadlines (plan budget or a shorter inbound deadline), request-wide
+  cancellation, panic isolation, detached paths, subplans with a nesting limit.
+- Snapshots pinned per request; atomic reload; rollback over the last N
+  snapshots; stale-request shedding.
+
+### Services
+- `services.toml` with built-in `http` (reqwest) and `grpc` (tonic, raw
+  bytes) kinds plus kinds registered in code.
+- Layer stack: per-attempt timeout, budgeted retry, circuit breaker,
+  concurrency limit with optional shedding. Optional `tls` feature.
+- Services resolved while modules are built, so a missing or mistyped
+  service rejects the plan at load.
+- W3C `traceparent` / `tracestate` forwarded on outbound calls.
+
+### Server
+- HTTP (axum), gRPC (tonic, raw bytes, `grpc-timeout` honoured) and
+  length-delimited TCP (ordered pipelining) adapters.
+- Admin listener with IP allowlist: health, readiness, Prometheus metrics,
+  snapshot, reload, rollback. Reload also on SIGHUP and file change.
+- Red/green admission control with immediate refusal.
+- Graceful drain: readiness flip, drain timeout, then cut-off.
+- Features: `otlp` (trace export, inbound trace context), `console`
+  (tokio-console), `jemalloc`.
+
+### Tooling
+- `forkline-testkit` to run one module with typed inputs and mock services.
+- Property tests (merge rules, scheduling invariants), fuzz targets (plans,
+  configs, TCP frames), criterion benchmarks, a latency run, a soak script.
+- CI: fmt, clippy `-D warnings`, tests, MSRV 1.88, cargo-deny, feature
+  builds, a 10% benchmark-regression gate on pull requests, a short fuzz run.
+
+### Fixed during hardening
+- The first metrics exporter buffered every histogram sample until a scrape,
+  so memory grew with traffic (found by the soak test).
+
+### Dependency review
+- Metrics now use the official Prometheus client (`prometheus-client`,
+  maintained by the Prometheus project) instead of `metrics` and
+  `metrics-exporter-prometheus`. `/metrics` serves OpenMetrics text; metric
+  names are unchanged.
+- The admin allowlist parses networks with the standard library instead of
+  `ipnet`.
+- The `mimalloc` feature is removed; `jemalloc` (TiKV) remains.

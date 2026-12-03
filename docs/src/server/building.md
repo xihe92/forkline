@@ -12,17 +12,22 @@ operations, `plans.toml` for the plans, and `services.toml` for the backends.
 
 ## Dependencies
 
-Until Forkline is published to crates.io, depend on it from Git:
+Forkline is on crates.io. Add the crates you use to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-forkline = { git = "https://github.com/xihe92/forkline" }
-forkline-server = { git = "https://github.com/xihe92/forkline" }
-forkline-services = { git = "https://github.com/xihe92/forkline" }   # HTTP and gRPC clients
+forkline = "1.0.0-rc.2"
+forkline-server = "1.0.0-rc.2"
+forkline-services = "1.0.0-rc.2"   # HTTP and gRPC clients
 
 [dev-dependencies]
-forkline-testkit = { git = "https://github.com/xihe92/forkline" }
+forkline-testkit = "1.0.0-rc.2"
 ```
+
+Use the same version for every `forkline` crate: they are released together.
+While Forkline is a release candidate, name the version in full. Cargo
+doesn't pick a pre-release unless you ask for it, so `forkline = "1"` won't
+find one.
 
 `forkline` re-exports what a module author needs: the node traits, `Ctx`, the
 errors and the `interface!` macro.

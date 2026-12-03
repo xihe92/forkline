@@ -4,7 +4,7 @@ description = "Phase 1 example: an echo plan served over HTTP and gRPC"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-publish.workspace = true
+publish = false
 license.workspace = true
 repository.workspace = true
 

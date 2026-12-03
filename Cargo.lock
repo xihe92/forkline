@@ -679,7 +679,7 @@ checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
 
 [[package]]
 name = "forkline"
-version = "1.0.0-rc.1"
+version = "1.0.0-rc.2"
 dependencies = [
  "bytes",
  "forkline-core",
@@ -694,7 +694,7 @@ dependencies = [
 
 [[package]]
 name = "forkline-core"
-version = "1.0.0-rc.1"
+version = "1.0.0-rc.2"
 dependencies = [
  "bytes",
  "fixedbitset",
@@ -710,7 +710,7 @@ dependencies = [
 
 [[package]]
 name = "forkline-docs-snippets"
-version = "1.0.0-rc.1"
+version = "1.0.0-rc.2"
 dependencies = [
  "bytes",
  "forkline",
@@ -726,7 +726,7 @@ dependencies = [
 
 [[package]]
 name = "forkline-echo"
-version = "1.0.0-rc.1"
+version = "1.0.0-rc.2"
 dependencies = [
  "bytes",
  "forkline",
@@ -744,7 +744,7 @@ dependencies = [
 
 [[package]]
 name = "forkline-engine"
-version = "1.0.0-rc.1"
+version = "1.0.0-rc.2"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -766,7 +766,7 @@ dependencies = [
 
 [[package]]
 name = "forkline-macros"
-version = "1.0.0-rc.1"
+version = "1.0.0-rc.2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -775,7 +775,7 @@ dependencies = [
 
 [[package]]
 name = "forkline-orders"
-version = "1.0.0-rc.1"
+version = "1.0.0-rc.2"
 dependencies = [
  "axum",
  "bytes",
@@ -794,7 +794,7 @@ dependencies = [
 
 [[package]]
 name = "forkline-plan"
-version = "1.0.0-rc.1"
+version = "1.0.0-rc.2"
 dependencies = [
  "bytes",
  "clap",
@@ -811,7 +811,7 @@ dependencies = [
 
 [[package]]
 name = "forkline-server"
-version = "1.0.0-rc.1"
+version = "1.0.0-rc.2"
 dependencies = [
  "axum",
  "bytes",
@@ -849,7 +849,7 @@ dependencies = [
 
 [[package]]
 name = "forkline-services"
-version = "1.0.0-rc.1"
+version = "1.0.0-rc.2"
 dependencies = [
  "bytes",
  "forkline-core",
@@ -870,7 +870,7 @@ dependencies = [
 
 [[package]]
 name = "forkline-testkit"
-version = "1.0.0-rc.1"
+version = "1.0.0-rc.2"
 dependencies = [
  "bytes",
  "forkline-core",
