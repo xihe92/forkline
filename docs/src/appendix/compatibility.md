@@ -5,8 +5,8 @@
 | | |
 | --- | --- |
 | Rust | 1.88 or newer (the minimum is tested in CI) |
-| Linux | Supported: CI, benchmarks and the soak test run on Linux (x86-64) |
-| macOS | Builds and runs, for development |
+| Linux | Supported: CI, the benchmark gate and the nightly soak run on Linux (x86-64) |
+| macOS | Builds and runs; used for development and for the 24-hour soak before each release |
 | Windows | Not tested |
 
 ## Versions

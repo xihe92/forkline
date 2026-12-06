@@ -1,9 +1,9 @@
 # Forkline
 
 Forkline is a Rust plan engine for backend services. You write small modules,
-declare which request attributes each one reads and writes, and wire them into
-a graph in a TOML plan. Forkline runs that graph for every request, over HTTP,
-gRPC or TCP, with the same deadlines, error handling, metrics and tracing on
+declare which named values of a request each one reads and writes, and wire
+them into a graph in a TOML plan. Forkline runs that graph for every request,
+over HTTP, gRPC or TCP, with the same deadlines, error handling, metrics and tracing on
 every step.
 
 Transport, concurrency and telemetry come from existing crates (Tokio, tower,

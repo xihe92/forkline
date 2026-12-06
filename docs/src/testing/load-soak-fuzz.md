@@ -48,6 +48,11 @@ metrics to the output directory. With jemalloc, the samples include allocated
 and resident bytes, which separate real growth from memory the allocator keeps
 for reuse (see [Runtime and memory](../server/runtime.md)).
 
+The nightly CI run soaks for 30 minutes on jemalloc. Before each release, the
+24-hour soak runs by hand on the system allocator, on the same machine as the
+last release's, and its `summary.txt` is compared with that release's. GitHub
+stops a job after 6 hours, so this one can't run in CI.
+
 ## Fuzzing
 
 The `fuzz/` directory has five cargo-fuzz targets. Each feeds arbitrary input
@@ -77,7 +82,7 @@ failures are listed, each with its reason, in `scripts/h2spec-allow.txt`.
 | --- | --- |
 | Every push and pull request | Lint, tests (with a 50 ms blocking detector on every node), line coverage of at least 88%, the Rust 1.88 build, dependency audit, a 60-second run of every fuzz target, this book |
 | Nightly, when `main` changed | Benchmarks against the previous night (fail on a 10% regression or a p99 over 50 µs), a 30-minute soak on jemalloc |
-| Nightly, always | Every fuzz target for 30 minutes, HTTP/2 conformance, a load test built with `tokio_unstable` that fails on any slow task poll, the [model tests](correctness.md) with many more generated plans |
+| Nightly, always | Every fuzz target for 30 minutes, HTTP/2 conformance, a load test built with `tokio_unstable` that fails on any slow task poll, a check that load on the admin listener raises traffic's p99 by at most 0.1 ms, the [model tests](correctness.md) with many more generated plans |
 
 ## See also
 

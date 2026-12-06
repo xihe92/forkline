@@ -1,9 +1,9 @@
 # Forkline Reference
 
 Forkline is a Rust plan engine for backend services. You write small modules,
-declare which request attributes each one reads and writes, and wire them into
-a graph in a TOML plan. Forkline runs that graph for every request, over HTTP,
-gRPC or TCP, with the same deadlines, error handling, metrics and tracing on
+declare which named values of a request each one reads and writes, and wire
+them into a graph in a TOML plan. Forkline runs that graph for every request,
+over HTTP, gRPC or TCP, with the same deadlines, error handling, metrics and tracing on
 every step.
 
 Transport, concurrency and telemetry come from established crates: Tokio,
@@ -31,9 +31,11 @@ note naming the closest Spring WebFlux or Spring Boot feature and how
 Forkline differs; [Coming from Spring](coming-from-spring.md) collects them in
 one table.
 
-The Rust API is documented separately in the
-[API docs](https://xihe92.github.io/forkline/api/forkline/). The source, issues and
-changelog are in the [GitHub repository](https://github.com/xihe92/forkline).
+The Rust API is documented separately: on [docs.rs](https://docs.rs/forkline) for
+each version published on crates.io, and in the
+[API docs](https://xihe92.github.io/forkline/api/forkline/) for the `main` branch,
+which this book also describes. The source, issues and changelog are in the
+[GitHub repository](https://github.com/xihe92/forkline).
 
 ## Licence
 
