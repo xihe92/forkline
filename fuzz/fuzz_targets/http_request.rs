@@ -29,7 +29,11 @@ fuzz_target!(|data: &[u8]| {
         assert!(read.is_ok(), "the connection did not close");
         drop(client);
         task.await.unwrap();
-        if data.starts_with(H2_PREFACE) {
+        // From hyper-util 0.1.22 the preface is found by the HTTP/1 parser,
+        // which skips blank-line bytes (CR, LF) before a request, so a preface
+        // after them is served as HTTP/2. Older versions answer in HTTP/1.
+        let blank = data.iter().take_while(|b| matches!(b, b'\r' | b'\n')).count();
+        if data.starts_with(H2_PREFACE) || (data[blank..].starts_with(H2_PREFACE) && !out.starts_with(b"HTTP/1.")) {
             assert_h2_frames(&out);
         } else if !out.is_empty() {
             // HTTP/1.0 requests are answered in HTTP/1.0.

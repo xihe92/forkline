@@ -21,6 +21,11 @@ minutes each, in parallel, nightly. The nightly corpus is minimised and kept
 in the GitHub Actions cache, and pull requests start from it. Crashes are
 uploaded as workflow artifacts.
 
+The fuzz crate is outside the workspace, so it has its own `Cargo.lock`. It
+is committed and kept on the same dependency versions as the workspace's, so
+the fuzzers test what the project builds with. When you update a dependency
+in the workspace, update it here too.
+
 The `h2c_post` and `unary_call` seeds are real requests captured from curl
 (`--http2-prior-knowledge`); `unary_call` starts after the preface, which the
 `grpc_frames` target adds itself.
