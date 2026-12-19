@@ -496,6 +496,17 @@ impl Engine {
         plan: &str,
         inputs: Vec<(String, forkline_core::Value)>,
     ) -> Result<BTreeMap<String, forkline_core::Value>, EngineError> {
+        self.call_with_env(plan, inputs, RequestEnv::in_process()).await
+    }
+
+    /// [`call_with`](Self::call_with), with what the caller knows about the
+    /// request: a Kafka source's batch mode says the protocol and topic.
+    pub async fn call_with_env(
+        &self,
+        plan: &str,
+        inputs: Vec<(String, forkline_core::Value)>,
+        env: RequestEnv,
+    ) -> Result<BTreeMap<String, forkline_core::Value>, EngineError> {
         let snapshot = self.current.load_full();
         let exec = snapshot.plans.get(plan).cloned().ok_or_else(|| EngineError::UnknownPlan(plan.to_owned()))?;
         if !exec.compiled.is_called() {
@@ -528,7 +539,7 @@ impl Engine {
             span: span.clone(),
             deadline,
             cancel: CancellationToken::new(),
-            env: RequestEnv::in_process(),
+            env,
             services: snapshot.services.clone(),
             runner: Some(snapshot.runner.clone()),
             depth: 0,

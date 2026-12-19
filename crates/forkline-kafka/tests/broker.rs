@@ -216,8 +216,13 @@ fn committed(brokers: &str, group: &str, topic: &str, partitions: i32) -> Vec<i6
 
 /// A source section for `group` reading `topic` into plan `consume`.
 fn section(brokers: &str, group: &str, topic: &str, extra: &str) -> toml::Value {
+    section_for(brokers, group, topic, "consume", extra)
+}
+
+/// A source section for `group` reading `topic` into `plan`.
+fn section_for(brokers: &str, group: &str, topic: &str, plan: &str, extra: &str) -> toml::Value {
     let text = format!(
-        "[[kafka]]\nbrokers = \"{brokers}\"\ngroup = \"{group}\"\nroutes = {{ \"{topic}\" = \"consume\" }}\n\
+        "[[kafka]]\nbrokers = \"{brokers}\"\ngroup = \"{group}\"\nroutes = {{ \"{topic}\" = \"{plan}\" }}\n\
          commit_interval_ms = 100\nclient = {{ \"auto.offset.reset\" = \"earliest\", \"session.timeout.ms\" = \"6000\" }}\n{extra}"
     );
     let mut table: toml::Table = toml::from_str(&text).unwrap();
@@ -584,4 +589,209 @@ async fn a_plan_publishes_each_record_on_with_its_key_and_headers() {
     prometheus_client::encoding::text::encode(&mut text, &metrics).unwrap();
     let ok = format!("forkline_kafka_records_total{{source=\"{group}\",topic=\"{topic}\",outcome=\"ok\"}} 10");
     assert!(text.contains(&ok), "{text}");
+}
+
+/// Each batch run, and each record a `Score` run saw.
+#[derive(Default)]
+struct Batches {
+    runs: Mutex<Vec<Vec<i64>>>,
+    totals: Mutex<Vec<u64>>,
+}
+
+forkline_macros::interface! {
+    #[forkline(crate = forkline_core)]
+    pub struct BatchIo { read records: Vec<forkline_kafka::KafkaRecord>, engraved total: u64 }
+}
+
+/// Logs each batch's offsets. A batch with `fail-once` fails the first time
+/// it is seen; one with `always-fail` always fails.
+struct RunBatch;
+impl Build for RunBatch {
+    type Config = NoConfig;
+    fn build(_: NoConfig) -> Result<Self, BuildError> {
+        Ok(Self)
+    }
+}
+impl Module for RunBatch {
+    type Io<'a> = BatchIo<'a>;
+    async fn call(&self, cx: &Ctx, mut io: BatchIo<'_>) -> Result<(), NodeError> {
+        let log = cx.service::<Arc<Batches>>("batches")?;
+        let offsets: Vec<i64> = io.records().iter().map(|r| r.offset).collect();
+        let seen_before = log.runs.lock().unwrap().contains(&offsets);
+        log.runs.lock().unwrap().push(offsets.clone());
+        let has = |v: &str| io.records().iter().any(|r| r.value.as_deref() == Some(v.as_bytes()));
+        if has("always-fail") || (has("fail-once") && !seen_before) {
+            return Err(NodeError::new(ErrorKind::Module, "batch refused"));
+        }
+        io.set_total(offsets.len() as u64);
+        Ok(())
+    }
+}
+
+forkline_macros::interface! {
+    #[forkline(crate = forkline_core)]
+    pub struct ScoreIo { read record: forkline_kafka::KafkaRecord, engraved score: u64 }
+}
+
+/// A record's score is its value's length; `fail` fails.
+struct Score;
+impl Build for Score {
+    type Config = NoConfig;
+    fn build(_: NoConfig) -> Result<Self, BuildError> {
+        Ok(Self)
+    }
+}
+impl Module for Score {
+    type Io<'a> = ScoreIo<'a>;
+    async fn call(&self, _: &Ctx, mut io: ScoreIo<'_>) -> Result<(), NodeError> {
+        let value = io.record().value.clone().unwrap_or_default();
+        if value.as_ref() == b"fail" {
+            return Err(NodeError::new(ErrorKind::Module, "no score"));
+        }
+        io.set_score(value.len() as u64);
+        Ok(())
+    }
+}
+
+forkline_macros::interface! {
+    #[forkline(crate = forkline_core)]
+    pub struct SumIo { read scores: Vec<u64>, read bad: Vec<forkline_core::ElementFailure>, engraved total: u64 }
+}
+
+/// Adds the scores up: one write per batch.
+struct Sum;
+impl Build for Sum {
+    type Config = NoConfig;
+    fn build(_: NoConfig) -> Result<Self, BuildError> {
+        Ok(Self)
+    }
+}
+impl Module for Sum {
+    type Io<'a> = SumIo<'a>;
+    async fn call(&self, cx: &Ctx, mut io: SumIo<'_>) -> Result<(), NodeError> {
+        let total: u64 = io.scores().iter().sum::<u64>() * 1000 + io.bad().len() as u64;
+        cx.service::<Arc<Batches>>("batches")?.totals.lock().unwrap().push(total);
+        io.set_total(total);
+        Ok(())
+    }
+}
+
+fn batch_engine(log: &Arc<Batches>) -> Arc<Engine> {
+    let registry = Registry::builder()
+        .module::<RunBatch>("RunBatch")
+        .module::<Score>("Score")
+        .module::<Sum>("Sum")
+        .build()
+        .unwrap();
+    let plans = r#"
+        [plans.batch]
+        inputs = ["records"]
+        root = "run"
+        [plans.batch.nodes]
+        run = { module = "RunBatch" }
+
+        [plans.score]
+        inputs = ["record"]
+        outputs = ["score"]
+        root = "s"
+        [plans.score.nodes]
+        s = { module = "Score" }
+
+        [plans.scored]
+        inputs = ["records"]
+        root = "each"
+        links = ["each -> sum"]
+        [plans.scored.nodes]
+        each = { for_each = "records", as = "record", plan = "score", outputs = { score = "scores" },
+                 concurrency = 4, on_error = "collect", failed = "bad" }
+        sum  = { module = "Sum" }
+    "#;
+    let services = ServiceRegistry::new().with("batches", log.clone());
+    Arc::new(
+        Engine::with_services(
+            Arc::new(registry),
+            &forkline_plan::PlansFile::from_toml_str(plans).unwrap(),
+            Arc::new(services),
+        )
+        .unwrap(),
+    )
+}
+
+const BATCH: &str =
+    "batch = { max_records = 10, max_wait_ms = 300 }\nretry = { attempts = 3, backoff_ms = 10, max_backoff_ms = 20 }\n";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn batches_hold_at_most_max_records_and_each_record_runs_once() {
+    let brokers = need_broker!();
+    let (topic, group) = (unique("batches"), unique("g"));
+    create_topic(&brokers, &topic, 1).await;
+    produce(&brokers, &topic, &records(1, 25, |_, i| format!("v{i}"))).await;
+    let log = Arc::new(Batches::default());
+    let source =
+        start(&section_for(&brokers, &group, &topic, "batch", BATCH), batch_engine(&log), Duration::from_secs(10));
+    wait_for(60, "the commit", || committed(&brokers, &group, &topic, 1) == [25]).await;
+    source.stop().await;
+    let runs = log.runs.lock().unwrap().clone();
+    assert!(runs.iter().all(|b| !b.is_empty() && b.len() <= 10), "{runs:?}");
+    assert!(runs.iter().any(|b| b.len() == 10), "full batches: {runs:?}");
+    let all: Vec<i64> = runs.concat();
+    assert_eq!(all, (0..25).collect::<Vec<_>>(), "each record once, in offset order");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_batch_is_retried_whole() {
+    let brokers = need_broker!();
+    let (topic, group) = (unique("retry"), unique("g"));
+    create_topic(&brokers, &topic, 1).await;
+    let mut recs = records(1, 5, |_, i| format!("v{i}"));
+    recs[2].2 = "fail-once".into();
+    produce(&brokers, &topic, &recs).await;
+    let log = Arc::new(Batches::default());
+    let source =
+        start(&section_for(&brokers, &group, &topic, "batch", BATCH), batch_engine(&log), Duration::from_secs(10));
+    wait_for(60, "the commit", || committed(&brokers, &group, &topic, 1) == [5]).await;
+    source.stop().await;
+    let runs = log.runs.lock().unwrap().clone();
+    assert_eq!(runs, [vec![0, 1, 2, 3, 4], vec![0, 1, 2, 3, 4]], "the same batch, twice");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_batch_that_keeps_failing_sends_every_record_to_the_dead_letter_topic() {
+    let brokers = need_broker!();
+    let (topic, dlq, group) = (unique("doomed"), unique("dlq"), unique("g"));
+    create_topic(&brokers, &topic, 1).await;
+    create_topic(&brokers, &dlq, 1).await;
+    let mut recs = records(1, 4, |_, i| format!("v{i}"));
+    recs[1].2 = "always-fail".into();
+    produce(&brokers, &topic, &recs).await;
+    let log = Arc::new(Batches::default());
+    let extra = format!("{BATCH}dead_letter = \"{dlq}\"\n");
+    let source =
+        start(&section_for(&brokers, &group, &topic, "batch", &extra), batch_engine(&log), Duration::from_secs(10));
+    wait_for(60, "the commit", || committed(&brokers, &group, &topic, 1) == [4]).await;
+    source.stop().await;
+    assert_eq!(log.runs.lock().unwrap().len(), 3, "three attempts");
+    let dead = read_all(&brokers, &dlq, 4);
+    let values: Vec<&str> = dead.iter().map(|d| d.1.as_str()).collect();
+    assert_eq!(values, ["v0", "always-fail", "v2", "v3"]);
+    let message = dead[0].2.iter().find(|(k, _)| k == "forkline-error-message").and_then(|(_, v)| v.clone());
+    assert_eq!(message.as_deref(), Some("node `run`: batch refused"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_batch_plan_runs_each_record_then_writes_once() {
+    let brokers = need_broker!();
+    let (topic, group) = (unique("scored"), unique("g"));
+    create_topic(&brokers, &topic, 1).await;
+    let recs: Vec<(i32, String, String)> =
+        ["a", "bb", "fail", "ccc"].iter().map(|v| (0, "k".to_owned(), (*v).to_owned())).collect();
+    produce(&brokers, &topic, &recs).await;
+    let log = Arc::new(Batches::default());
+    let extra = "batch = { max_records = 4, max_wait_ms = 2000 }\n";
+    let source =
+        start(&section_for(&brokers, &group, &topic, "scored", extra), batch_engine(&log), Duration::from_secs(10));
+    wait_for(60, "the commit", || committed(&brokers, &group, &topic, 1) == [4]).await;
+    source.stop().await;
+    // One batch: scores 1 + 2 + 3, and one failed record collected.
+    assert_eq!(*log.totals.lock().unwrap(), [6 * 1000 + 1]);
 }

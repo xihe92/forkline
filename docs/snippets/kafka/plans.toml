@@ -13,3 +13,26 @@ publish = { module = "Publish", config = { service = "events", topic = "receipts
 ack     = { module = "Ack" }
 error   = { module = "JsonError" }
 # ANCHOR_END: plan
+
+# ANCHOR: batch
+# Runs once per batch of `clicks`: its one input is `records`.
+[plans.count_clicks]
+inputs  = ["records"]
+outputs = ["counts"]
+root = "each"
+links = ["each -> count"]
+
+[plans.count_clicks.nodes]
+each  = { for_each = "records", as = "record", plan = "parse_click", outputs = { ad = "ads" },
+          concurrency = 8, on_error = "collect", failed = "unreadable" }
+count = { module = "CountClicks" }
+
+# Runs once per record of the batch.
+[plans.parse_click]
+inputs  = ["record"]
+outputs = ["ad"]
+root = "parse"
+
+[plans.parse_click.nodes]
+parse = { module = "ParseClick" }
+# ANCHOR_END: batch

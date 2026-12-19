@@ -399,7 +399,9 @@ mod tests {
         let batch = Some(Batch { max_records: 3, max_wait_ms: 50 });
         let config = LaneConfig { ordering: Ordering::Partition, max_in_flight: 16, batch };
         let start = Instant::now();
-        let (runs, state, _) = drive(records, vec![0; 30], config, None).await;
+        // Each batch takes 20 ms, so records pile up behind a running one:
+        // the next still takes at most 3.
+        let (runs, state, _) = drive(records, vec![20; 30], config, None).await;
         let sizes: Vec<usize> = runs.iter().map(|r| r.offsets.len()).collect();
         assert_eq!(sizes, [3, 3, 1], "two full batches, then what was left after the wait");
         assert_eq!(runs[2].start - start, Duration::from_millis(50), "the last one waited max_wait_ms");

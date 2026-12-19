@@ -6,5 +6,13 @@ routes   = { "orders" = "process_order" }
 dead_letter = "orders.dlq"
 # ANCHOR_END: source
 
+# ANCHOR: batch
+[[kafka]]
+brokers = "kafka-1:9092,kafka-2:9092"
+group   = "click-counter"
+routes  = { "clicks" = "count_clicks" }
+batch   = { max_records = 500, max_wait_ms = 1000 }
+# ANCHOR_END: batch
+
 [admin]
 addr = "127.0.0.1:0"

@@ -433,11 +433,10 @@ impl Shared {
         let (done_tx, done) = std::sync::mpsc::channel();
         let flow: Arc<dyn Flow> =
             Arc::new(PartitionFlow { consumer: Arc::downgrade(consumer), topic: topic.clone(), partition });
-        let config = LaneConfig {
-            ordering: self.config.ordering,
-            max_in_flight: self.config.max_in_flight,
-            batch: self.config.batch,
-        };
+        // A batch can fill only if the lane may hold that many records.
+        let max_in_flight =
+            self.config.batch.map_or(self.config.max_in_flight, |b| self.config.max_in_flight.max(b.max_records));
+        let config = LaneConfig { ordering: self.config.ordering, max_in_flight, batch: self.config.batch };
         let shared = self.clone();
         let topic_name: Arc<str> = Arc::from(topic.as_str());
         let runner = move |work: Vec<Received>| -> BoxFuture<'static, Outcome> {

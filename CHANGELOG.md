@@ -24,6 +24,11 @@ one per request.
 - A `kafka` service kind (several producers, per-key order), a `Publish`
   module that waits for the broker's acknowledgement, and an `Ack` encode
   module.
+- Batch mode: with `batch = { max_records, max_wait_ms }`, a route runs a
+  called plan once per batch, its one input `records` a
+  `Vec<KafkaRecord>`; a failed batch is retried whole, then dead-lettered
+  record by record or the partition stops. A `for_each` with
+  `on_error = "collect"` handles records one by one before aggregating.
 - `forkline_kafka_*` metrics, and `GET /admin/sources`.
 - Tests against a broker in CI, and `scripts/soak-kafka.sh`, nightly for 30
   minutes.
@@ -32,6 +37,8 @@ one per request.
 `forkline-server` gains sources: `App::source`, `Hooks::sources`, and the
 `Source` and `RunningSource` traits, for anything besides listeners that
 feeds a server requests. A server may then have no listener.
+
+`Engine::call_with_env` runs a called plan with a given request environment.
 
 **Breaking:** `RequestEnv` is `#[non_exhaustive]`, with a `kafka` field;
 build one with `RequestEnv::new(protocol, received_at)` and set its fields.

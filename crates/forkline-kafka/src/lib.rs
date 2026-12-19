@@ -8,6 +8,8 @@
 //! - A **producer** service kind, `kind = "kafka"` in `services.toml`, and a
 //!   [`Publish`] module that sends to a topic, and an [`Ack`] encode module
 //!   for plans whose reply nobody reads.
+//! - **Batch mode**: a route with `batch` runs a called plan once per batch
+//!   of records, its input `records` a `Vec<`[`KafkaRecord`]`>`.
 //!
 //! ```ignore
 //! forkline_server::cli::App::new(registry)
@@ -26,6 +28,7 @@ mod offsets;
 mod producer;
 mod source;
 
+pub use batch::KafkaRecord;
 pub use config::{Batch, KafkaSourceConfig, Ordering, Retry};
 pub use producer::{Ack, Delivered, KafkaProducer, ProducerSettings, Publish, PublishConfig, PublishIo, producer};
 pub use source::{KafkaSource, source};

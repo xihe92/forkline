@@ -127,7 +127,28 @@ fn the_kafka_samples_pass_every_check() {
     let text = std::fs::read_to_string(format!("{here}/server.toml")).unwrap();
     let config = forkline_server::ServerConfig::from_toml_str_with(&text, &["kafka"]).unwrap();
     let served = forkline_kafka::source().check(&config.sections["kafka"], &engine).unwrap();
-    assert_eq!(served, ["process_order"]);
+    assert_eq!(served, ["process_order", "count_clicks"]);
+}
+
+#[tokio::test]
+async fn count_clicks_counts_each_batch_and_collects_the_unreadable_clicks() {
+    use forkline_kafka::KafkaRecord;
+    use forkline_testkit::{inputs, run_called_plan};
+    let modules = forkline_docs_snippets::kafka::registry().unwrap();
+    let plans = PlansFile::load(format!("{}/plans.toml", file("kafka"))).unwrap();
+    let mut services = ServiceRegistry::new();
+    let settings =
+        forkline_kafka::ProducerSettings { brokers: "127.0.0.1:1".into(), producers: 1, client: Default::default() };
+    services.insert("events", forkline_kafka::KafkaProducer::new("events", &settings).unwrap());
+    let engine = Engine::with_services(Arc::new(modules), &plans, Arc::new(services)).unwrap();
+    let records: Vec<KafkaRecord> = ["ad-1", "ad-2", "", "ad-1"]
+        .iter()
+        .enumerate()
+        .map(|(i, v)| KafkaRecord::new("clicks", 0, i as i64, *v))
+        .collect();
+    let out = run_called_plan(&engine, "count_clicks", inputs! { records: records }).await.unwrap();
+    let counts = out.get::<std::collections::BTreeMap<String, u64>>("counts").unwrap();
+    assert_eq!(counts.iter().map(|(k, v)| (k.as_str(), *v)).collect::<Vec<_>>(), [("ad-1", 2), ("ad-2", 1)]);
 }
 
 #[tokio::test]

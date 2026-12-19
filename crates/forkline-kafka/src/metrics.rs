@@ -125,7 +125,6 @@ pub(crate) fn levels(source: &str, in_flight: usize, paused: usize) {
     PAUSED.get_or_create(&labels).set(i64::try_from(paused).unwrap_or(i64::MAX));
 }
 
-#[allow(dead_code, reason = "batch mode comes next")]
 pub(crate) fn batch(source: &str, topic: &str, records: usize, took: Duration) {
     let labels = TopicLabels { source: source.to_owned(), topic: topic.to_owned() };
     BATCH_RECORDS.get_or_create(&labels).observe(records as f64);
