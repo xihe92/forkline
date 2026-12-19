@@ -1,0 +1,6 @@
+[services.events]
+kind = "kafka"
+brokers = "127.0.0.1:9092"
+producers = 4
+# Each record waits for its acknowledgement: batch for 1 ms, not 5.
+client = { "linger.ms" = "1" }

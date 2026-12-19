@@ -268,3 +268,42 @@ jobs:
             target/soak/oha.err
             target/soak/server.log
             target/soak/metrics.txt
+
+  # The Kafka example (a source whose plan publishes each record on) at 1,000
+  # records per second for 30 minutes, against one KRaft broker. Fails if
+  # memory, file descriptors or threads keep growing, if the lag keeps rising,
+  # if the group doesn't catch up once the load stops, or if the server
+  # panics (see scripts/soak-kafka.sh).
+  soak-kafka:
+    name: 30-minute Kafka soak
+    needs: base
+    if: needs.base.outputs.sha != '' || inputs.force
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      kafka:
+        image: apache/kafka:3.9.1
+        ports:
+          - 9092:9092
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p forkline-kafka-example --features jemalloc
+      - name: create the topics
+        run: |
+          for _ in $(seq 1 60); do (echo > /dev/tcp/127.0.0.1/9092) 2>/dev/null && break; sleep 1; done
+          for topic in soak-in soak-out; do
+            docker exec ${{ job.services.kafka.id }} /opt/kafka/bin/kafka-topics.sh \
+              --bootstrap-server localhost:9092 --create --if-not-exists --topic "$topic" --partitions 6
+          done
+      - run: scripts/soak-kafka.sh 1800 1000 target/soak-kafka
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: soak-kafka
+          path: |
+            target/soak-kafka/samples.csv
+            target/soak-kafka/summary.txt
+            target/soak-kafka/server.log
+            target/soak-kafka/metrics.txt

@@ -1,0 +1,5 @@
+[services.events]
+kind      = "kafka"
+brokers   = "kafka-1:9092"   # bootstrap brokers
+producers = 4                # producers records are spread over
+client    = { "linger.ms" = "5" }  # librdkafka settings, as they are

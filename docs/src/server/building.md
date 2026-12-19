@@ -19,6 +19,7 @@ Forkline is on crates.io. Add the crates you use to your `Cargo.toml`:
 forkline = "1.0.0-rc.2"
 forkline-server = "1.0.0-rc.2"
 forkline-services = "1.0.0-rc.2"   # HTTP and gRPC clients
+forkline-kafka = "1.0.0-rc.2"      # only for Kafka; see below
 
 [dev-dependencies]
 forkline-testkit = "1.0.0-rc.2"
@@ -42,6 +43,11 @@ errors and the `interface!` macro.
 | `forkline-services` | Service clients and their layers, built from `services.toml` |
 | `forkline-server` | Listeners, server config, logging, metrics, the command line |
 | `forkline-testkit` | Run one module in a test |
+| `forkline-kafka` | The Kafka source and the `kafka` service kind; see [Consuming from Kafka](../kafka/consuming.md) |
+
+`forkline-kafka` builds librdkafka, Confluent's C client, from source, so it
+needs a C compiler and `make`; the other crates are pure Rust. Leave it out
+if you don't use Kafka.
 
 ## The main function
 

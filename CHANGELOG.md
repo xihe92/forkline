@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+### Kafka: a source that runs a plan per record, and a producer
+
+The new `forkline-kafka` crate adds a source, `[[kafka]]` in `server.toml`:
+one consumer-group member that runs a plan per record, as a listener runs
+one per request.
+
+- One Tokio task per assigned partition, fed by the partition's own
+  librdkafka queue. `ordering` is `partition` (one record at a time,
+  default), `key` (one per key, keys in parallel) or `none`.
+- Offsets are committed after the plan succeeded, the lowest unfinished
+  offset per partition, every `commit_interval_ms` and before a partition
+  moves: delivery is at least once. Records carry their topic, partition,
+  offset, key, headers and timestamp in `cx.env().kafka`.
+- A partition is paused at `max_in_flight` records not finished. Failed runs
+  are retried with exponential backoff (`retry`); after the last attempt a
+  record goes to `dead_letter` with `forkline-error-*` headers, or the
+  partition stops, and `/readyz` and `/admin/sources` say so.
+- Cooperative-sticky rebalances; a revoked partition drains and commits
+  before it moves. Shutdown pauses, drains, commits and leaves the group.
+- A `kafka` service kind (several producers, per-key order), a `Publish`
+  module that waits for the broker's acknowledgement, and an `Ack` encode
+  module.
+- `forkline_kafka_*` metrics, and `GET /admin/sources`.
+- Tests against a broker in CI, and `scripts/soak-kafka.sh`, nightly for 30
+  minutes.
+- The book has a Kafka chapter, with a Spring Cloud Stream table.
+
+`forkline-server` gains sources: `App::source`, `Hooks::sources`, and the
+`Source` and `RunningSource` traits, for anything besides listeners that
+feeds a server requests. A server may then have no listener.
+
+**Breaking:** `RequestEnv` is `#[non_exhaustive]`, with a `kafka` field;
+build one with `RequestEnv::new(protocol, received_at)` and set its fields.
+`Protocol` has a `Kafka` variant. `Hooks` has a `sources` field (use
+`..Hooks::default()`), and `ServerConfig` a `sections` field.
+
 ### Calling plans: typed inputs and outputs, `call` and `for_each`
 
 A plan without a `terminal` is a *called* plan. It lists `inputs`, which

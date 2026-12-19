@@ -33,7 +33,7 @@ async fn a_reload_under_full_load_drops_zero_requests() {
     let s = start(
         "[[http]]\naddr = \"127.0.0.1:0\"\nroutes = { \"/p\" = \"p\" }\n[admin]\naddr = \"127.0.0.1:0\"\n",
         engine.clone(),
-        Hooks { reloader: Some(reloader), metrics: None },
+        Hooks { reloader: Some(reloader), ..Hooks::default() },
     )
     .await;
 
@@ -183,7 +183,7 @@ async fn the_admin_api() {
     let s = start(
         "[[http]]\naddr = \"127.0.0.1:0\"\nroutes = { \"/p\" = \"p\" }\n[admin]\naddr = \"127.0.0.1:0\"\n",
         engine,
-        Hooks { reloader: Some(reloader), metrics: None },
+        Hooks { reloader: Some(reloader), ..Hooks::default() },
     )
     .await;
     let c = reqwest::Client::new();
@@ -345,7 +345,7 @@ async fn the_admin_server_describes_each_plan_and_follows_reloads() {
     let s = start(
         "[[http]]\naddr = \"127.0.0.1:0\"\nroutes = { \"/p\" = \"p\" }\n[admin]\naddr = \"127.0.0.1:0\"\n",
         engine,
-        Hooks { reloader: Some(reloader), metrics: None },
+        Hooks { reloader: Some(reloader), ..Hooks::default() },
     )
     .await;
     let client = reqwest::Client::new();
@@ -477,7 +477,7 @@ async fn admin_requests_beyond_four_wait_but_probes_never_do() {
     let s = start(
         "[[http]]\naddr = \"127.0.0.1:0\"\nroutes = { \"/p\" = \"p\" }\n[admin]\naddr = \"127.0.0.1:0\"\n",
         engine,
-        Hooks { reloader: Some(reloader), metrics: None },
+        Hooks { reloader: Some(reloader), ..Hooks::default() },
     )
     .await;
     let client = reqwest::Client::new();

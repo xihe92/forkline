@@ -49,6 +49,23 @@ histograms in seconds.
 | `forkline_reloads_total` | counter | `result` | Snapshot loads: `ok`, `error`, `rollback` |
 | `forkline_snapshot_version` | gauge | none | Version of the snapshot serving requests |
 
+## Kafka (with the Kafka source)
+
+`source` is the consumer group.
+
+| Metric | Type | Labels | Meaning |
+| --- | --- | --- | --- |
+| `forkline_kafka_records_total` | counter | `source`, `topic`, `outcome` | Records by outcome: `ok`, `dead_letter`, `stopped` |
+| `forkline_kafka_lag` | gauge | `source`, `topic`, `partition` | Records not yet committed: the partition's high watermark less the committed offset, from librdkafka's statistics every 5 s |
+| `forkline_kafka_in_flight` | gauge | `source` | Records fetched and not finished |
+| `forkline_kafka_paused_partitions` | gauge | `source` | Partitions paused, at `max_in_flight` or stopped |
+| `forkline_kafka_retries_total` | counter | `source`, `topic` | Retries of failed runs |
+| `forkline_kafka_dead_letters_total` | counter | `source`, `topic` | Records sent to the dead-letter topic |
+| `forkline_kafka_commits_total` | counter | `source`, `result` | Offset commits: `ok` or `error` |
+| `forkline_kafka_rebalances_total` | counter | `source` | Rebalances this member took part in |
+| `forkline_kafka_batch_records` | histogram | `source`, `topic` | Records per batch, in batch mode |
+| `forkline_kafka_batch_duration_seconds` | histogram | `source`, `topic` | Run time per batch, in batch mode |
+
 ## Memory (with the `jemalloc` feature)
 
 | Metric | Type | Labels | Meaning |

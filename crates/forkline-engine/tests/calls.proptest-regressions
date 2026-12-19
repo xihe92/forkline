@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc eac6dd337b2590c23f83d21ee309a9676311a60110f8cbd25e6d71630c3e5a3c # shrinks to delays = [1, 1, 0], concurrency = 1
+cc 41b3dcd17608ccebcbc4a02883d8ab6210cf1f0e98c6707f7a42d0224905ddb8 # shrinks to delays = [0, 0, 0], concurrency = 2

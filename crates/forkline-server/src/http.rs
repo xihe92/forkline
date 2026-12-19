@@ -52,15 +52,11 @@ pub(crate) fn gated_router(
                     let received_at = Instant::now();
                     let pass = gate.enter();
                     let span = crate::telemetry::inbound_span("http", &headers);
-                    let env = RequestEnv {
-                        protocol: Protocol::Http,
-                        peer: Some(peer),
-                        received_at,
-                        inbound_deadline: None,
-                        route: route.to_string(),
-                        query: uri.query().map(str::to_owned),
-                        metadata: headers,
-                    };
+                    let mut env = RequestEnv::new(Protocol::Http, received_at);
+                    env.peer = Some(peer);
+                    env.route = route.to_string();
+                    env.query = uri.query().map(str::to_owned);
+                    env.metadata = headers;
                     async move {
                         let Some(_pass) = pass else { return overloaded() };
                         match gate.guard(engine.call(&plan, Request { body, env })).instrument(span).await {

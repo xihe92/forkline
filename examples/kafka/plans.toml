@@ -1,0 +1,12 @@
+# Publish every record of `soak-in` on to `soak-out`.
+[plans.forward]
+root = "decode"
+terminal = "error"
+time_budget_ms = 5000
+links = ["decode -> publish", "publish -> ack"]
+
+[plans.forward.nodes]
+decode  = { module = "Value" }
+publish = { module = "Publish", config = { service = "events", topic = "soak-out" } }
+ack     = { module = "Ack" }
+error   = { module = "Failed" }

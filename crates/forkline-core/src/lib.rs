@@ -24,7 +24,7 @@ pub use contract::{
     Access, ElementFailure, Empty, Interface, KeySpec, ListOps, list_ops, missing_engraving, missing_engraving_error,
     missing_requirement, missing_requirement_error,
 };
-pub use ctx::{Ctx, CtxParts, MAX_PLAN_DEPTH, PlanRunner, Protocol, RequestEnv, RequestId};
+pub use ctx::{Ctx, CtxParts, KafkaMeta, MAX_PLAN_DEPTH, PlanRunner, Protocol, RequestEnv, RequestId};
 pub use durations::{DURATION_BUCKETS, Durations, DurationsSnapshot};
 pub use error::{BuildError, ErrorKind, NodeError, PlanError};
 pub use fixedbitset::FixedBitSet;

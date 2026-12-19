@@ -17,7 +17,7 @@ async fn metrics_are_exported() {
     let s = start(
         "[[http]]\naddr = \"127.0.0.1:0\"\nroutes = { \"/p\" = \"p\" }\n[admin]\naddr = \"127.0.0.1:0\"\n",
         engine,
-        Hooks { reloader: None, metrics: Some(metrics) },
+        Hooks { reloader: None, metrics: Some(metrics), ..Hooks::default() },
     )
     .await;
     let c = reqwest::Client::new();

@@ -139,15 +139,11 @@ impl tonic::server::UnaryService<Bytes> for PlanUnary {
             .and_then(|v| v.to_str().ok())
             .and_then(parse_grpc_timeout)
             .map(|t| received_at + t);
-        let env = RequestEnv {
-            protocol: Protocol::Grpc,
-            peer,
-            received_at,
-            inbound_deadline,
-            route,
-            query: None,
-            metadata: headers,
-        };
+        let mut env = RequestEnv::new(Protocol::Grpc, received_at);
+        env.peer = peer;
+        env.inbound_deadline = inbound_deadline;
+        env.route = route;
+        env.metadata = headers;
         Box::pin(async move {
             match engine.call(&plan, Request { body, env }).instrument(span).await {
                 Ok(reply) => match reply.status {

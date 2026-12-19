@@ -138,7 +138,15 @@ mod otlp {
 /// A Prometheus registry holding every Forkline metric: engine, service
 /// clients, listeners and thread pools. `GET /metrics` on the admin listener renders it.
 pub fn metrics_registry() -> std::sync::Arc<prometheus_client::registry::Registry> {
+    metrics_registry_with(|_| {})
+}
+
+/// [`metrics_registry`], plus the metrics `extra` registers (a source's).
+pub fn metrics_registry_with(
+    extra: impl FnOnce(&mut prometheus_client::registry::Registry),
+) -> std::sync::Arc<prometheus_client::registry::Registry> {
     let mut registry = prometheus_client::registry::Registry::default();
+    extra(&mut registry);
     forkline_engine::metrics::register(&mut registry);
     forkline_services::metrics::register(&mut registry);
     crate::admission::register(&mut registry);

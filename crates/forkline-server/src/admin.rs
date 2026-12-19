@@ -47,6 +47,8 @@ pub(crate) struct AdminState {
     pub(crate) listeners: Arc<Vec<String>>,
     /// Admin requests that may run at once; probes don't take one.
     pub(crate) slots: Arc<tokio::sync::Semaphore>,
+    /// Sources besides the listeners, for readiness and `/admin/sources`.
+    pub(crate) sources: crate::source::Running,
 }
 
 /// Admin requests other than the probes that may run at once; the rest
@@ -95,6 +97,7 @@ pub(crate) fn router(state: AdminState) -> Router {
         .route("/admin/plans/{name}/graph", get(graph_page))
         .route("/admin/plans/{name}/stats", get(stats))
         .route("/admin/assets/graph.js", get(graph_script))
+        .route("/admin/sources", get(sources))
         .route("/admin/reload", post(reload))
         .route("/admin/rollback", post(rollback))
         .layer(middleware::from_fn_with_state(state.clone(), cap));
@@ -124,11 +127,21 @@ async fn allowlist(
 }
 
 async fn readyz(State(state): State<AdminState>) -> Response {
-    if state.ready.load(Ordering::Acquire) {
+    if !state.ready.load(Ordering::Acquire) {
+        return (StatusCode::SERVICE_UNAVAILABLE, "shutting down").into_response();
+    }
+    let problems: Vec<String> = state.sources.iter().flat_map(|s| s.problems()).collect();
+    if problems.is_empty() {
         (StatusCode::OK, "ready").into_response()
     } else {
-        (StatusCode::SERVICE_UNAVAILABLE, "shutting down").into_response()
+        (StatusCode::SERVICE_UNAVAILABLE, problems.join("\n")).into_response()
     }
+}
+
+/// Every source's state, as a JSON array.
+async fn sources(State(state): State<AdminState>) -> Response {
+    let list: Vec<serde_json::Value> = state.sources.iter().map(|s| s.describe()).collect();
+    axum::Json(list).into_response()
 }
 
 async fn metrics(State(state): State<AdminState>) -> Response {

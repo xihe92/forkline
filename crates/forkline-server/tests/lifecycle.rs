@@ -56,7 +56,7 @@ async fn a_reload_that_drops_a_served_plan_is_rejected() {
     let s = start(
         "[[http]]\naddr = \"127.0.0.1:0\"\nroutes = { \"/p\" = \"p\" }\n[admin]\naddr = \"127.0.0.1:0\"\n",
         engine.clone(),
-        Hooks { reloader: Some(reloader), metrics: None },
+        Hooks { reloader: Some(reloader), ..Hooks::default() },
     )
     .await;
     let c = reqwest::Client::new();

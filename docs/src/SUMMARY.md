@@ -25,6 +25,12 @@
 - [Services](services/services.md)
 - [HTTP and gRPC clients](services/clients.md)
 
+# Kafka
+
+- [Consuming from Kafka](kafka/consuming.md)
+- [Publishing to Kafka](kafka/publishing.md)
+- [Batch mode](kafka/batch.md)
+
 # Server
 
 - [Building your server](server/building.md)

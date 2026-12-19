@@ -88,6 +88,10 @@ pub struct ServerConfig {
     /// Thread pools for blocking or CPU-heavy module work, by name.
     #[serde(default)]
     pub pools: std::collections::BTreeMap<String, PoolConfig>,
+    /// The sections that registered sources read, such as `kafka`, as
+    /// written; each source parses its own (see [`crate::source`]).
+    #[serde(skip)]
+    pub sections: std::collections::BTreeMap<String, toml::Value>,
 }
 
 /// One length-delimited TCP listener: every frame is a request to `plan`.
@@ -392,11 +396,31 @@ impl ServerConfig {
         toml::from_str(text).map_err(|e| e.to_string())
     }
 
+    /// Parse a config that may also hold the sections named in `sections`,
+    /// read by registered sources; they are kept in [`ServerConfig::sections`].
+    pub fn from_toml_str_with(text: &str, sections: &[&str]) -> Result<Self, String> {
+        let mut table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
+        let taken: std::collections::BTreeMap<String, toml::Value> =
+            sections.iter().filter_map(|name| table.remove(*name).map(|v| ((*name).to_owned(), v))).collect();
+        if taken.is_empty() {
+            return Self::from_toml_str(text);
+        }
+        let mut config: Self = toml::Value::Table(table).try_into().map_err(|e: toml::de::Error| e.to_string())?;
+        config.sections = taken;
+        Ok(config)
+    }
+
     /// Read and parse a config file.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, String> {
+        Self::load_with(path, &[])
+    }
+
+    /// Read and parse a config file that may hold the sections named in
+    /// `sections` (see [`ServerConfig::from_toml_str_with`]).
+    pub fn load_with(path: impl AsRef<Path>, sections: &[&str]) -> Result<Self, String> {
         let path = path.as_ref();
         let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        Self::from_toml_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+        Self::from_toml_str_with(&text, sections).map_err(|e| format!("{}: {e}", path.display()))
     }
 
     /// Check the `[pools.*]` settings and start every pool's threads.
@@ -430,6 +454,12 @@ impl ServerConfig {
 
     /// Check that every route and method names a loaded, served plan.
     pub fn validate(&self, engine: &Engine) -> Result<(), String> {
+        self.validate_with(engine, false)
+    }
+
+    /// [`validate`](Self::validate), for a server that also has sources:
+    /// then it may have no listeners.
+    pub fn validate_with(&self, engine: &Engine, has_sources: bool) -> Result<(), String> {
         let mut problems = Vec::new();
         // Why a listener can't run `plan`, if it can't.
         let unservable = |plan: &str| {
@@ -443,7 +473,7 @@ impl ServerConfig {
                 None
             }
         };
-        if self.http.is_empty() && self.grpc.is_empty() && self.tcp.is_empty() {
+        if self.http.is_empty() && self.grpc.is_empty() && self.tcp.is_empty() && !has_sources {
             problems.push("no listeners configured".to_owned());
         }
         for l in &self.tcp {

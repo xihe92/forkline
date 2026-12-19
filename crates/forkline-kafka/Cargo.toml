@@ -1,0 +1,41 @@
+[package]
+name = "forkline-kafka"
+description = "Kafka for Forkline: a consumer source that runs a plan per record, and a producer service kind"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords = ["kafka", "consumer", "stream", "dag", "pipeline"]
+categories.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+bytes.workspace = true
+forkline-core.workspace = true
+forkline-engine.workspace = true
+forkline-macros.workspace = true
+forkline-plan.workspace = true
+forkline-server.workspace = true
+forkline-services.workspace = true
+futures-util.workspace = true
+http.workspace = true
+prometheus-client.workspace = true
+# Wraps librdkafka, Confluent's C client, which it builds from source (a C
+# compiler is needed). The crate is owned on crates.io by its author.
+rdkafka = { workspace = true }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt", "time", "sync", "macros"] }
+tokio-util.workspace = true
+toml.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+forkline-plan.workspace = true
+proptest.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+
+[lints]
+workspace = true

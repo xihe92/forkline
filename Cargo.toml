@@ -18,6 +18,7 @@ categories = ["web-programming::http-server", "asynchronous", "network-programmi
 forkline = { path = "crates/forkline", version = "=1.0.0-rc.2" }
 forkline-core = { path = "crates/forkline-core", version = "=1.0.0-rc.2" }
 forkline-engine = { path = "crates/forkline-engine", version = "=1.0.0-rc.2" }
+forkline-kafka = { path = "crates/forkline-kafka", version = "=1.0.0-rc.2" }
 forkline-macros = { path = "crates/forkline-macros", version = "=1.0.0-rc.2" }
 forkline-plan = { path = "crates/forkline-plan", version = "=1.0.0-rc.2" }
 forkline-server = { path = "crates/forkline-server", version = "=1.0.0-rc.2" }
@@ -48,6 +49,7 @@ proc-macro2 = "1"
 prometheus-client = "0.26"
 proptest = "1"
 quote = "1"
+rdkafka = { version = "0.39", features = ["tokio"] }
 reqwest = { version = "0.13", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

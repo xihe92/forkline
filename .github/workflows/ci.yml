@@ -47,9 +47,36 @@ jobs:
           name: junit
           path: target/nextest/ci/junit.xml
 
+  # The Kafka source against a real broker: one KRaft node, Kafka's own image.
+  kafka:
+    name: kafka source against a broker
+    runs-on: ubuntu-latest
+    services:
+      kafka:
+        image: apache/kafka:3.9.1
+        ports:
+          - 9092:9092
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: install cargo-nextest
+        run: curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C "${CARGO_HOME:-$HOME/.cargo}/bin"
+      - name: wait for the broker
+        run: for _ in $(seq 1 60); do (echo > /dev/tcp/127.0.0.1/9092) 2>/dev/null && exit 0; sleep 1; done; exit 1
+      - run: cargo nextest run -p forkline-kafka --profile ci
+        env:
+          FORKLINE_KAFKA_BROKERS: 127.0.0.1:9092
+
   coverage:
     name: line coverage (at least 88%)
     runs-on: ubuntu-latest
+    # A broker, so the Kafka source's tests run and count.
+    services:
+      kafka:
+        image: apache/kafka:3.9.1
+        ports:
+          - 9092:9092
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -59,12 +86,16 @@ jobs:
       - run: cargo install cargo-llvm-cov --locked
       - name: install cargo-nextest
         run: curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C "${CARGO_HOME:-$HOME/.cargo}/bin"
+      - name: wait for the broker
+        run: for _ in $(seq 1 60); do (echo > /dev/tcp/127.0.0.1/9092) 2>/dev/null && exit 0; sleep 1; done; exit 1
       # Test, bench, fuzz and example sources are excluded; the examples'
       # tests still count towards the crates they exercise.
       - run: >
           cargo llvm-cov nextest --workspace --summary-only
           --ignore-filename-regex '(tests/|benches/|fuzz/|examples/)'
           --fail-under-lines 88
+        env:
+          FORKLINE_KAFKA_BROKERS: 127.0.0.1:9092
 
   msrv:
     name: minimum Rust version (1.88)

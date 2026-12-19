@@ -48,12 +48,47 @@ pub enum Protocol {
     Grpc,
     /// Length-delimited TCP frames.
     Tcp,
+    /// A Kafka record, from a Kafka source; [`RequestEnv::kafka`] says which.
+    Kafka,
     /// Called in-process (tests, subplans, benchmarks).
     InProcess,
 }
 
+/// The Kafka record a request came from: everything but its value, which is
+/// the request body.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct KafkaMeta {
+    /// Topic.
+    pub topic: String,
+    /// Partition.
+    pub partition: i32,
+    /// Offset within the partition.
+    pub offset: i64,
+    /// The record's key, if it has one.
+    pub key: Option<Bytes>,
+    /// The record's headers, in order; a header may have no value.
+    pub headers: Vec<(String, Option<Bytes>)>,
+    /// The record's timestamp, in milliseconds since the Unix epoch, if it
+    /// has one.
+    pub timestamp: Option<i64>,
+    /// True for a tombstone: a record with no value (the body is empty).
+    pub tombstone: bool,
+}
+
+impl KafkaMeta {
+    /// Metadata for a record of `topic` at `partition` and `offset`.
+    pub fn new(topic: impl Into<String>, partition: i32, offset: i64) -> Self {
+        Self { topic: topic.into(), partition, offset, ..Self::default() }
+    }
+}
+
 /// What the adapter knows about a request before any module runs.
+///
+/// Build one with [`RequestEnv::new`] (or [`RequestEnv::in_process`]) and set
+/// the fields that apply; new fields may be added in later versions.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct RequestEnv {
     /// Protocol the request arrived on.
     pub protocol: Protocol,
@@ -68,22 +103,32 @@ pub struct RequestEnv {
     /// Raw query string of an HTTP request (`a=1&b=2`, without the `?`), if
     /// the URL had one. Other protocols leave it `None`.
     pub query: Option<String>,
-    /// Inbound headers or gRPC metadata.
+    /// Inbound headers or gRPC metadata. For a Kafka record, its headers
+    /// whose names and values are valid HTTP header names and values.
     pub metadata: HeaderMap,
+    /// The Kafka record the request came from, for [`Protocol::Kafka`].
+    pub kafka: Option<Arc<KafkaMeta>>,
 }
 
 impl RequestEnv {
-    /// An environment for an in-process call received now.
-    pub fn in_process() -> Self {
+    /// An environment for a request on `protocol`, received at `received_at`,
+    /// with nothing else known yet.
+    pub fn new(protocol: Protocol, received_at: Instant) -> Self {
         Self {
-            protocol: Protocol::InProcess,
+            protocol,
             peer: None,
-            received_at: Instant::now(),
+            received_at,
             inbound_deadline: None,
             route: String::new(),
             query: None,
             metadata: HeaderMap::new(),
+            kafka: None,
         }
+    }
+
+    /// An environment for an in-process call received now.
+    pub fn in_process() -> Self {
+        Self::new(Protocol::InProcess, Instant::now())
     }
 }
 

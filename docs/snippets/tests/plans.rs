@@ -109,3 +109,46 @@ fn the_kv_kind_builds_from_services_toml() {
     let kv: forkline_docs_snippets::kinds::KvClient = built.get("sessions").unwrap();
     assert_eq!(kv.prefix, "s:");
 }
+
+#[test]
+fn the_kafka_samples_pass_every_check() {
+    use forkline_server::source::Source;
+    let here = file("kafka");
+    let plans = PlansFile::load(format!("{here}/plans.toml")).unwrap();
+    let services = forkline_services::ServicesFile::load(format!("{here}/services.toml")).unwrap();
+    // Building a producer needs no broker: librdkafka connects in the background.
+    let mut registry = ServiceRegistry::new();
+    forkline_services::ServiceKinds::default()
+        .register("kafka", forkline_kafka::producer)
+        .build_into(&services, &mut registry)
+        .unwrap();
+    let modules = forkline_docs_snippets::kafka::registry().unwrap();
+    let engine = Engine::with_services(Arc::new(modules), &plans, Arc::new(registry)).unwrap();
+    let text = std::fs::read_to_string(format!("{here}/server.toml")).unwrap();
+    let config = forkline_server::ServerConfig::from_toml_str_with(&text, &["kafka"]).unwrap();
+    let served = forkline_kafka::source().check(&config.sections["kafka"], &engine).unwrap();
+    assert_eq!(served, ["process_order"]);
+}
+
+#[tokio::test]
+async fn process_order_publishes_a_receipt_and_acknowledges() {
+    use forkline::{KafkaMeta, Protocol, RequestEnv};
+    let modules = forkline_docs_snippets::kafka::registry().unwrap();
+    // The plan's encode node answers with an empty success: the record is done.
+    // (Here `events` sends to a broker nobody runs, without waiting.)
+    let settings =
+        forkline_kafka::ProducerSettings { brokers: "127.0.0.1:1".into(), producers: 1, client: Default::default() };
+    let producer = forkline_kafka::KafkaProducer::new("events", &settings).unwrap();
+    let services = ServiceRegistry::new().with("events", producer);
+    let text = std::fs::read_to_string(format!("{}/plans.toml", file("kafka")))
+        .unwrap()
+        .replace("topic = \"receipts\" }", "topic = \"receipts\", wait = false }");
+    let plans_nowait = PlansFile::from_toml_str(&text).unwrap();
+    let engine = Engine::with_services(Arc::new(modules), &plans_nowait, Arc::new(services)).unwrap();
+    let mut env = RequestEnv::new(Protocol::Kafka, tokio::time::Instant::now());
+    env.route = "orders".into();
+    env.kafka = Some(Arc::new(KafkaMeta::new("orders", 3, 1234)));
+    let reply = engine.call("process_order", Request { body: ORDER.into(), env }).await.unwrap();
+    assert_eq!(reply.status, Status::Ok);
+    assert!(reply.body.is_empty());
+}

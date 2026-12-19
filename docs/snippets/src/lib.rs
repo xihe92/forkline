@@ -620,4 +620,5 @@ pub fn registry() -> Result<Registry, RegistryError> {
 // ANCHOR_END: registry
 
 pub mod checks;
+pub mod kafka;
 pub mod kinds;

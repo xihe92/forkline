@@ -17,7 +17,7 @@ Forkline follows Semantic Versioning from 1.0.0. These are covered:
 - the formats of `server.toml`, `plans.toml` and `services.toml`;
 - metric names and their label names;
 - the JSON of the admin endpoints: `/admin/snapshot`, `/admin/plans`,
-  `/admin/plans/{name}` and `/admin/plans/{name}/stats`.
+  `/admin/plans/{name}`, `/admin/plans/{name}/stats` and `/admin/sources`.
 
 A 1.x release doesn't remove or change any of them in a way that breaks a
 working service, and a plan that loads on 1.0 loads on every 1.x. A minor
@@ -42,7 +42,8 @@ Changes are listed in `CHANGELOG.md` in the repository.
 
 ## Dependencies
 
-Forkline builds on Tokio, tower, hyper, axum, tonic, reqwest and tracing. Every
-dependency is checked in CI with cargo-deny for security advisories and
-licences. Forkline itself is licensed under either the MIT licence or the
+Forkline builds on Tokio, tower, hyper, axum, tonic, reqwest and tracing;
+`forkline-kafka` adds rdkafka and the librdkafka C library it builds
+(BSD-2-Clause). Every dependency is checked in CI with cargo-deny for security
+advisories and licences. Forkline itself is licensed under either the MIT licence or the
 Apache License 2.0, at your option.

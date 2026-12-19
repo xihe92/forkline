@@ -72,6 +72,21 @@ The checks a plan must pass are listed in
 | `connect_timeout_ms` | integer | none | TCP connect timeout |
 | `pool_max_idle_per_host` | integer | reqwest's default | Idle connections kept per host |
 
+### `kind = "kafka"`
+
+Only in a server that registers the kind (see
+[Publishing to Kafka](../kafka/publishing.md)).
+
+```toml
+{{#include ../../snippets/reference/kafka-services.toml}}
+```
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `brokers` | string | required | Bootstrap brokers, `host:port,host:port` |
+| `producers` | integer | `4` | Producers records are spread over, each with its own connections |
+| `client` | table of strings | `{}` | librdkafka producer settings, passed as they are; defaults `acks = "all"`, `enable.idempotence = "true"` |
+
 ### `kind = "grpc"`
 
 | Key | Type | Default | Meaning |

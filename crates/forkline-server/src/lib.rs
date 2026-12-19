@@ -27,6 +27,7 @@ pub mod config;
 pub mod grpc;
 pub mod http;
 mod http_serve;
+pub mod source;
 mod status;
 mod task_polls;
 pub mod tcp;
@@ -46,6 +47,7 @@ use tokio_util::sync::CancellationToken;
 
 pub use admin::Reloader;
 pub use config::ServerConfig;
+pub use source::{RunningSource, Source};
 
 use crate::admission::{Admission, Gate};
 use crate::config::TcpListenerConfig;
@@ -96,6 +98,9 @@ pub struct Hooks {
     pub reloader: Option<Reloader>,
     /// Rendered at `GET /metrics` (see [`telemetry::metrics_registry`]).
     pub metrics: Option<Arc<MetricsRegistry>>,
+    /// Sources besides the listeners; each runs if `server.toml` has its
+    /// section (see [`source`]).
+    pub sources: Vec<Arc<dyn Source>>,
 }
 
 impl std::fmt::Debug for Hooks {
@@ -103,6 +108,7 @@ impl std::fmt::Debug for Hooks {
         f.debug_struct("Hooks")
             .field("reloader", &self.reloader.is_some())
             .field("metrics", &self.metrics.is_some())
+            .field("sources", &self.sources.iter().map(|s| s.section()).collect::<Vec<_>>())
             .finish()
     }
 }
@@ -114,6 +120,7 @@ pub struct BoundServer {
     grpc: Vec<(TcpListener, grpc::GrpcPlans, http_serve::Timeouts)>,
     tcp: Vec<(TcpListener, TcpListenerConfig, Gate)>,
     admin: Option<(TcpListener, axum::Router, AdminThreads)>,
+    sources: source::Running,
     bound: Vec<Bound>,
     engine: Arc<Engine>,
     admission: Option<Arc<Admission>>,
@@ -130,9 +137,35 @@ impl BoundServer {
 
     /// Like [`bind`](Self::bind), with a reloader and a metrics handle for the admin listener.
     pub async fn bind_with(config: &ServerConfig, engine: Arc<Engine>, hooks: Hooks) -> Result<Self, ServerError> {
-        config.validate(&engine).map_err(ServerError::Config)?;
-        // From here on, a reload that drops a plan a listener serves is rejected.
+        let configured: Vec<&Arc<dyn Source>> =
+            hooks.sources.iter().filter(|s| config.sections.contains_key(s.section())).collect();
+        config.validate_with(&engine, !configured.is_empty()).map_err(ServerError::Config)?;
+        let mut problems = Vec::new();
+        let mut source_plans = Vec::new();
+        for source in &configured {
+            match source.check(&config.sections[source.section()], &engine) {
+                Ok(plans) => source_plans.extend(plans),
+                Err(found) => problems.extend(found.into_iter().map(|p| format!("{}: {p}", source.section()))),
+            }
+        }
+        if let Some(name) = config.sections.keys().find(|name| !hooks.sources.iter().any(|s| s.section() == *name)) {
+            problems.push(format!("`{name}`: no source of that kind is registered"));
+        }
+        if !problems.is_empty() {
+            return Err(ServerError::Config(problems.join("; ")));
+        }
+        // From here on, a reload that drops a plan a listener or source
+        // serves is rejected.
         engine.require_plans(config.served_plans());
+        engine.require_plans(source_plans);
+        let mut running = Vec::new();
+        for source in configured {
+            let started = source
+                .start(&config.sections[source.section()], engine.clone())
+                .map_err(|e| ServerError::Config(format!("{}: {e}", source.section())))?;
+            running.push(started);
+        }
+        let sources = source::Running(Arc::new(running));
         engine.set_slow_poll(config.runtime.slow_poll());
         let admission = config.admission.as_ref().map(|a| Arc::new(Admission::new(a)));
         if let Some(a) = &config.admission {
@@ -145,6 +178,7 @@ impl BoundServer {
             grpc: Vec::new(),
             tcp: Vec::new(),
             admin: None,
+            sources: sources.clone(),
             bound: Vec::new(),
             engine: engine.clone(),
             admission: admission.clone(),
@@ -196,6 +230,7 @@ impl BoundServer {
                 described: Arc::default(),
                 listeners: Arc::new(listener_labels),
                 slots: Arc::new(tokio::sync::Semaphore::new(admin::MAX_ADMIN_REQUESTS)),
+                sources,
             };
             let threads = AdminThreads { workers: admin.worker_threads, blocking: admin.blocking_threads };
             server.admin = Some((tcp, admin::router(state), threads));
@@ -246,6 +281,11 @@ impl BoundServer {
                     .await
                     .map_err(|e| ServerError::Serve { listener: "tcp", message: e.to_string() })
             });
+        }
+        for source in self.sources.iter().cloned() {
+            let run = source.run(shutdown.clone(), self.drain_timeout);
+            listeners
+                .spawn(async move { run.await.map_err(|message| ServerError::Serve { listener: "source", message }) });
         }
 
         // Serve until asked to stop, or until a listener fails.

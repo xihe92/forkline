@@ -11,6 +11,7 @@ repository.workspace = true
 [dependencies]
 bytes.workspace = true
 forkline.workspace = true
+forkline-kafka.workspace = true
 forkline-server.workspace = true
 forkline-services.workspace = true
 http.workspace = true
@@ -19,6 +20,7 @@ serde_json.workspace = true
 
 [dev-dependencies]
 forkline-plan.workspace = true
+toml.workspace = true
 forkline-testkit.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "net", "time"] }
 

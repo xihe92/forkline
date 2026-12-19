@@ -27,7 +27,6 @@ use forkline_core::{ErrorKind, Protocol, RequestEnv, Status};
 use forkline_engine::{Engine, EngineError, Request};
 use futures_util::SinkExt;
 use futures_util::stream::{FuturesOrdered, StreamExt};
-use http::HeaderMap;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
 use tokio::time::Instant;
@@ -109,15 +108,9 @@ async fn handle(conn: Conn, peer: SocketAddr, body: Bytes) -> Bytes {
     let Some(_pass) = conn.gate.enter() else {
         return frame(STATUS_OVERLOADED, b"overloaded");
     };
-    let env = RequestEnv {
-        protocol: Protocol::Tcp,
-        peer: Some(peer),
-        received_at,
-        inbound_deadline: None,
-        route: conn.plan.to_string(),
-        query: None,
-        metadata: HeaderMap::new(),
-    };
+    let mut env = RequestEnv::new(Protocol::Tcp, received_at);
+    env.peer = Some(peer);
+    env.route = conn.plan.to_string();
     let Some(result) = conn.gate.guard(conn.engine.call(&conn.plan, Request { body, env })).await else {
         return frame(STATUS_OVERLOADED, b"shutting down");
     };

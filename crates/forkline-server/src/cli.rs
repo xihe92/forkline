@@ -113,6 +113,8 @@ pub struct App {
     /// Thread pools from `server.toml`, set once when `serve` starts and kept
     /// for every reload.
     pools: std::sync::OnceLock<BTreeMap<String, Pool>>,
+    /// Sources besides the listeners.
+    sources: Vec<Arc<dyn crate::Source>>,
 }
 
 impl App {
@@ -123,7 +125,20 @@ impl App {
             kinds: ServiceKinds::default(),
             services: ServiceRegistry::new(),
             pools: std::sync::OnceLock::new(),
+            sources: Vec::new(),
         }
+    }
+
+    /// Add a source, such as a Kafka consumer: it runs when `server.toml`
+    /// has its section (see [`crate::source`]).
+    pub fn source(mut self, source: impl crate::Source) -> Self {
+        self.sources.push(Arc::new(source));
+        self
+    }
+
+    /// The `server.toml` sections the sources read.
+    fn sections(&self) -> Vec<&'static str> {
+        self.sources.iter().map(|s| s.section()).collect()
     }
 
     /// Replace the service kinds `services.toml` may use.
@@ -226,7 +241,7 @@ impl App {
             let engine = self.load_engine(plans, services).map_err(lines)?;
             return Ok(f(&engine));
         };
-        let config = ServerConfig::load(config).map_err(lines)?;
+        let config = ServerConfig::load_with(config, &self.sections()).map_err(lines)?;
         let pools = config.build_pools().map_err(lines)?;
         let file = PlansFile::load(plans).map_err(|e| lines(e.to_string()))?;
         let mut registry = self.load_services(services).map_err(lines)?;
@@ -235,7 +250,17 @@ impl App {
         }
         let engine = Engine::with_services(self.registry.clone(), &file, Arc::new(registry))
             .map_err(|d| lines(d.to_string()))?;
-        config.validate(&engine).map_err(lines)?;
+        let configured: Vec<_> = self.sources.iter().filter(|s| config.sections.contains_key(s.section())).collect();
+        config.validate_with(&engine, !configured.is_empty()).map_err(lines)?;
+        let mut problems = Vec::new();
+        for source in configured {
+            if let Err(found) = source.check(&config.sections[source.section()], &engine) {
+                problems.extend(found.into_iter().map(|p| format!("{}: {p}", source.section())));
+            }
+        }
+        if !problems.is_empty() {
+            return Err(problems);
+        }
         Ok(f(&engine))
     }
 
@@ -344,7 +369,7 @@ impl App {
     }
 
     fn serve(self: Arc<Self>, config: &Path, plans: &Path, services: Option<PathBuf>) -> ExitCode {
-        let config = match ServerConfig::load(config) {
+        let config = match ServerConfig::load_with(config, &self.sections()) {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("error: {e}");
@@ -384,7 +409,12 @@ impl App {
         let app = self.clone();
         let code = runtime.block_on(async move {
             let telemetry = telemetry::init(&config.telemetry);
-            let metrics = Some(telemetry::metrics_registry());
+            let sources = self.sources.clone();
+            let metrics = Some(telemetry::metrics_registry_with(|registry| {
+                for source in &sources {
+                    source.register_metrics(registry);
+                }
+            }));
             let engine = match self.build_engine(&config, &plans, services.as_deref()) {
                 Ok(e) => Arc::new(e),
                 Err(e) => {
@@ -398,7 +428,7 @@ impl App {
                 let (app, engine, plans, services) = (self.clone(), engine.clone(), plans.clone(), services.clone());
                 Arc::new(move || app.reload(&engine, &plans, services.as_deref()))
             };
-            let hooks = Hooks { reloader: Some(reloader.clone()), metrics };
+            let hooks = Hooks { reloader: Some(reloader.clone()), metrics, sources };
             let server = match BoundServer::bind_with(&config, engine, hooks).await {
                 Ok(s) => s,
                 Err(e) => {

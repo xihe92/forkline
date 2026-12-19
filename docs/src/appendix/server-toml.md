@@ -96,9 +96,36 @@ changes need a restart. Unknown keys are rejected.
 | `otlp_endpoint` | string | none | OTLP/gRPC collector for traces (needs the `otlp` feature) |
 | `service_name` | string | `"forkline"` | Service name reported with traces |
 
+### `[[kafka]]`, one per Kafka consumer-group member
+
+Only in a server built with the Kafka source (see
+[Consuming from Kafka](../kafka/consuming.md)).
+
+```toml
+{{#include ../../snippets/reference/kafka.toml}}
+```
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `brokers` | string | required | Bootstrap brokers, `host:port,host:port` |
+| `group` | string | required | Consumer group |
+| `routes` | table | required | Topic to plan |
+| `ordering` | `"partition"`, `"key"` or `"none"` | `"partition"` | One record per partition at a time; one per key; or up to `max_in_flight` at once |
+| `max_in_flight` | integer | `256` | Records fetched and not finished, per partition, before the partition is paused |
+| `commit_interval_ms` | integer | `1000` | How often finished offsets are committed |
+| `retry` | `{ attempts, backoff_ms, max_backoff_ms }` | `{ 3, 200, 5000 }` | Tries in all (the first included), and the pause before each retry, doubling up to the maximum |
+| `attempts` | integer | `3` | In `retry`: tries in all, the first included |
+| `backoff_ms` | integer | `200` | In `retry`: pause before the first retry |
+| `max_backoff_ms` | integer | `5000` | In `retry`: the longest pause |
+| `dead_letter` | string | none | Topic for records whose last attempt failed; without it, the partition stops |
+| `batch` | `{ max_records, max_wait_ms }` | none | Batch mode: one plan run per batch (see [Batch mode](../kafka/batch.md)) |
+| `max_records` | integer | required in `batch` | The most records in one batch |
+| `max_wait_ms` | integer | required in `batch` | How long a batch waits for more after its first record |
+| `client` | table of strings | `{}` | librdkafka consumer settings, passed as they are; Forkline sets `bootstrap.servers`, `group.id`, `enable.auto.commit`, `enable.auto.offset.store` and `partition.assignment.strategy` itself |
+
 ## Rules
 
-- At least one HTTP, gRPC or TCP listener.
+- At least one HTTP, gRPC or TCP listener, or a source such as `[[kafka]]`.
 - Every route, method and TCP `plan` names a plan in `plans.toml`.
 - Timeouts, sizes, `threads` and `queue` are greater than 0.
 - Pool names are letters, digits, `_` and `-`.

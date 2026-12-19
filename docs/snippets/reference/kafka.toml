@@ -1,0 +1,13 @@
+# Every [[kafka]] key, with its default where it has one.
+
+[[kafka]]
+brokers  = "kafka-1:9092,kafka-2:9092"   # bootstrap brokers
+group    = "order-service"               # consumer group
+routes   = { "orders" = "process_order" } # topic = plan
+ordering = "partition"                    # partition | key | none
+max_in_flight = 256                       # fetched, not finished, per partition
+commit_interval_ms = 1000
+retry = { attempts = 3, backoff_ms = 200, max_backoff_ms = 5000 }
+dead_letter = "orders.dlq"                # without it, a partition stops at a failed record
+batch = { max_records = 500, max_wait_ms = 1000 }  # batch mode; see the Kafka chapter
+client = { "session.timeout.ms" = "10000" }        # librdkafka settings, as they are

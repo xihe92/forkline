@@ -1,0 +1,10 @@
+# ANCHOR: source
+[[kafka]]
+brokers  = "kafka-1:9092,kafka-2:9092"
+group    = "order-service"
+routes   = { "orders" = "process_order" }
+dead_letter = "orders.dlq"
+# ANCHOR_END: source
+
+[admin]
+addr = "127.0.0.1:0"

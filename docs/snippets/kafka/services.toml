@@ -1,0 +1,6 @@
+# ANCHOR: producer
+[services.events]
+kind      = "kafka"
+brokers   = "kafka-1:9092,kafka-2:9092"
+producers = 4
+# ANCHOR_END: producer

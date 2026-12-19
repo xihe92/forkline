@@ -27,7 +27,9 @@ fn documented(page_text: &str, keys: &[&str]) {
 fn every_server_toml_key_is_documented_and_the_example_parses() {
     let config = ServerConfig::from_toml_str(&example("server.toml")).unwrap();
     config.build_pools().unwrap();
-    let ServerConfig { runtime, http, grpc, telemetry, shutdown, tcp, admin, admission, reload, pools } = config;
+    // `sections` holds what registered sources read (the Kafka page lists those keys).
+    let ServerConfig { runtime, http, grpc, telemetry, shutdown, tcp, admin, admission, reload, pools, sections: _ } =
+        config;
     let RuntimeConfig { worker_threads: _, max_blocking_threads: _, slow_poll_ms: _ } = runtime;
     let HttpListener { addr: _, routes: _, max_body_bytes: _, header_read_timeout_ms: _, idle_timeout_ms: _, http2: _ } =
         http.into_iter().next().unwrap();
@@ -73,6 +75,51 @@ fn every_server_toml_key_is_documented_and_the_example_parses() {
             "queue",
         ],
     );
+}
+
+#[test]
+fn every_kafka_key_is_documented() {
+    use forkline_kafka::{Batch, KafkaSourceConfig, ProducerSettings, Retry};
+    let text = example("kafka.toml");
+    let table: toml::Table = toml::from_str(&text).unwrap();
+    let sources = KafkaSourceConfig::parse_all(&table["kafka"]).unwrap();
+    let KafkaSourceConfig {
+        brokers: _,
+        group: _,
+        routes: _,
+        ordering: _,
+        max_in_flight: _,
+        commit_interval_ms: _,
+        retry,
+        dead_letter: _,
+        batch,
+        client: _,
+    } = sources.into_iter().next().unwrap();
+    let Retry { attempts: _, backoff_ms: _, max_backoff_ms: _ } = retry;
+    let Batch { max_records: _, max_wait_ms: _ } = batch.unwrap();
+    documented(
+        &page("server-toml.md"),
+        &[
+            "brokers",
+            "group",
+            "routes",
+            "ordering",
+            "max_in_flight",
+            "commit_interval_ms",
+            "retry",
+            "attempts",
+            "backoff_ms",
+            "max_backoff_ms",
+            "dead_letter",
+            "batch",
+            "max_records",
+            "max_wait_ms",
+            "client",
+        ],
+    );
+    let services = forkline_services::ServicesFile::from_toml_str(&example("kafka-services.toml")).unwrap();
+    let ProducerSettings { brokers: _, producers: _, client: _ } = services.services["events"].settings().unwrap();
+    documented(&page("plans-services-toml.md"), &["brokers", "producers", "client"]);
 }
 
 #[test]

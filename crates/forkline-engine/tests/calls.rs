@@ -182,6 +182,14 @@ root = "each"
 each = { for_each = "items", as = "item", plan = "price_item", inputs = { tier = "tier" },
          outputs = { line = "lines" }, concurrency = CONCURRENCY, on_error = "collect", failed = "bad" }
 
+[plans.cart_spawned]
+inputs = ["items", "tier"]
+outputs = ["lines"]
+root = "each"
+[plans.cart_spawned.nodes]
+each = { for_each = "items", as = "item", plan = "price_item", inputs = { tier = "tier" },
+         outputs = { line = "lines" }, concurrency = CONCURRENCY, spawn = true }
+
 [plans.quote]
 root = "decode"
 terminal = "error"
@@ -272,6 +280,25 @@ async fn results_keep_input_order_whatever_order_runs_finish_in() {
     assert_eq!(counters.max.load(Ordering::SeqCst), 3, "the three ran at once");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn spawned_runs_go_on_the_worker_threads_and_keep_input_order() {
+    let (engine, counters) = engine(3, 5000);
+    let items: Vec<String> = (0..9).map(|i| format!("i{i}:{}", 30 - i * 3)).collect();
+    let lines = vec![(String::from("items"), Arc::new(items) as forkline_core::Value), ("tier".into(), Arc::new(2u32))];
+    let out = engine.call_with("cart_spawned", lines).await.unwrap();
+    let got = out["lines"].downcast_ref::<Vec<String>>().unwrap();
+    let want: Vec<String> = (0..9).map(|i| format!("i{i}x2")).collect();
+    assert_eq!(*got, want);
+    assert_eq!(counters.max.load(Ordering::SeqCst), 3);
+    // A failed spawned run fails the node, as an inline one does.
+    let lines = vec![
+        (String::from("items"), Arc::new(vec![String::from("a"), "fail".into()]) as forkline_core::Value),
+        ("tier".into(), Arc::new(2u32)),
+    ];
+    let err = engine.call_with("cart_spawned", lines).await.unwrap_err();
+    assert!(err.to_string().contains("element 1: `price_item` node `price`: no price"), "{err}");
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_failed_run_fails_the_node_naming_the_called_plan_and_node() {
     let (engine, counters) = engine(1, 1000);
@@ -350,7 +377,9 @@ proptest! {
             prop_assert_eq!(status, Status::Ok);
             prop_assert_eq!(text, want.join(","));
             prop_assert!(counters.max.load(Ordering::SeqCst) <= concurrency);
-            if delays.len() >= concurrency {
+            // When the first runs all wait, that many are live at once; a run
+            // that doesn't wait ends in its first poll, before the next starts.
+            if delays.len() >= concurrency && delays[..concurrency].iter().all(|&d| d > 0) {
                 prop_assert_eq!(counters.max.load(Ordering::SeqCst), concurrency, "runs went at once");
             }
             Ok(())

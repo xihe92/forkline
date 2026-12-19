@@ -1,0 +1,15 @@
+# ANCHOR: plan
+# Runs once per record of `orders`; the record's value is the body.
+[plans.process_order]
+root = "decode"
+terminal = "error"
+time_budget_ms = 2000
+links = ["decode -> receipt", "receipt -> publish", "publish -> ack"]
+
+[plans.process_order.nodes]
+decode  = { module = "OrderDecoder" }
+receipt = { module = "MakeReceipt" }
+publish = { module = "Publish", config = { service = "events", topic = "receipts" } }
+ack     = { module = "Ack" }
+error   = { module = "JsonError" }
+# ANCHOR_END: plan

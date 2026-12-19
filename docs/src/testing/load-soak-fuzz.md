@@ -53,6 +53,32 @@ The nightly CI run soaks for 30 minutes on jemalloc. Before each release, the
 last release's, and its `summary.txt` is compared with that release's. GitHub
 stops a job after 6 hours, so this one can't run in CI.
 
+### Kafka soak
+
+`scripts/soak-kafka.sh [seconds] [rate] [out_dir]` runs the Kafka example, a
+source whose plan publishes every record of `soak-in` on to `soak-out`,
+while `kafka-load` produces at a steady rate. It samples memory, threads and
+file descriptors with the same limits as above, and the group's lag, and
+fails if:
+
+- the lag in the last quarter goes past 30 seconds of records, or keeps
+  rising;
+- once the load stops, the group doesn't catch up within 2 minutes: every
+  record processed and its offset committed;
+- the server processed fewer records than were produced, or panics.
+
+```sh
+benchmarks/kafka-vs-spring/scripts/kafka.sh start   # one local broker
+kafka-topics --bootstrap-server 127.0.0.1:9092 --create --topic soak-in --partitions 6
+kafka-topics --bootstrap-server 127.0.0.1:9092 --create --topic soak-out --partitions 6
+cargo build --release -p forkline-kafka-example
+scripts/soak-kafka.sh 86400 1000 target/soak-kafka   # 24 hours at 1,000 records a second
+```
+
+The nightly CI run soaks for 30 minutes against one broker. Before a release
+that changes the Kafka source, the 24-hour Kafka soak runs by hand too, and
+is compared with the last one.
+
 ## Fuzzing
 
 The `fuzz/` directory has five cargo-fuzz targets. Each feeds arbitrary input
@@ -81,8 +107,8 @@ failures are listed, each with its reason, in `scripts/h2spec-allow.txt`.
 
 | When | What |
 | --- | --- |
-| Every push and pull request | Lint, tests (with a 50 ms blocking detector on every node), line coverage of at least 88%, the Rust 1.88 build, dependency audit, a 60-second run of every fuzz target, this book |
-| Nightly, when `main` changed | Benchmarks against the previous night (fail on a 10% regression or a p99 over 50 µs), a 30-minute soak on jemalloc |
+| Every push and pull request | Lint, tests (with a 50 ms blocking detector on every node), the Kafka source's tests against a broker, line coverage of at least 88%, the Rust 1.88 build, dependency audit, a 60-second run of every fuzz target, this book |
+| Nightly, when `main` changed | Benchmarks against the previous night (fail on a 10% regression or a p99 over 50 µs), a 30-minute soak on jemalloc, a 30-minute Kafka soak |
 | Nightly, always | Every fuzz target for 30 minutes, HTTP/2 conformance, a load test built with `tokio_unstable` that fails on any slow task poll, a check that load on the admin listener raises traffic's p99 by at most 0.1 ms, the [model tests](correctness.md) with many more generated plans |
 
 ## See also

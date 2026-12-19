@@ -1,0 +1,32 @@
+[package]
+name = "forkline-kafka-example"
+description = "Example: a Kafka source whose plan publishes each record on, and the load tool the Kafka soak uses"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "forkline-kafka-example"
+path = "src/main.rs"
+
+[[bin]]
+name = "kafka-load"
+path = "src/bin/kafka-load.rs"
+
+[dependencies]
+bytes.workspace = true
+forkline.workspace = true
+forkline-kafka.workspace = true
+forkline-server.workspace = true
+forkline-services.workspace = true
+rdkafka.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+
+[features]
+jemalloc = ["forkline-server/jemalloc"]
+
+[lints]
+workspace = true

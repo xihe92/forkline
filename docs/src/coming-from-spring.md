@@ -26,6 +26,7 @@ split into small modules that each do one step.
 | `WebClient` with Resilience4j | A service in `services.toml` | Timeout, retries with a budget, limit, breaker |
 | `publishOn(Schedulers.boundedElastic())` | `cx.blocking`, or a named pool | Synchronous work off the worker threads |
 | Reactor Netty event loop | Tokio worker threads | One per core; modules must not block |
+| Spring Cloud Stream, `@KafkaListener` | A `[[kafka]]` source | A plan per record; see [Consuming from Kafka](kafka/consuming.md) |
 
 ## Configuration
 
