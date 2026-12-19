@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### HTTP/2 is off by default on HTTP listeners (**Breaking**)
+
+An `[[http]]` listener now speaks HTTP/1.1 only. Set `http2 = true` to
+also accept HTTP/2 without TLS (h2c, with prior knowledge) on the same
+port, as before. This follows Spring Boot's `server.http2.enabled`, which is
+off by default too.
+
+- **Why.** Accepting both on one port means telling them apart by each
+  connection's first bytes. hyper-util 0.1.22 does that through hyper's
+  HTTP/1 parser, and an HTTP/1 request whose URL hyper rejects, followed by
+  the HTTP/2 preface, gets no 400 and turns the connection into HTTP/2. An
+  HTTP/1.1-only listener never looks for the preface.
+- **Migrating.** If clients send h2c to an HTTP listener, add
+  `http2 = true` to it. Without it, such a client sees its connection close.
+- The admin listener is HTTP/1.1 only. gRPC listeners are unchanged
+  (HTTP/2 only).
+
 ## 1.0.0-rc.2 (2026-12-02)
 
 The first release on crates.io. Module contracts use new access words, so

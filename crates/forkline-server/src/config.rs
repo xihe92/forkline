@@ -280,9 +280,18 @@ pub struct HttpListener {
     /// (HTTP/1 and HTTP/2). Default 60 s.
     #[serde(default = "default_http_timeout_ms")]
     pub idle_timeout_ms: u64,
+    /// Also accept HTTP/2 without TLS (h2c, with prior knowledge) on this
+    /// port, told apart from HTTP/1.1 by the connection's first bytes.
+    /// Default false: HTTP/1.1 only, as Spring Boot's `server.http2.enabled`.
+    #[serde(default)]
+    pub http2: bool,
 }
 
 impl HttpListener {
+    pub(crate) fn versions(&self) -> crate::http_serve::Versions {
+        if self.http2 { crate::http_serve::Versions::Both } else { crate::http_serve::Versions::Http1 }
+    }
+
     pub(crate) fn timeouts(&self) -> crate::http_serve::Timeouts {
         crate::http_serve::Timeouts {
             header_read: std::time::Duration::from_millis(self.header_read_timeout_ms),

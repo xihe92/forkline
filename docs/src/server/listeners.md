@@ -19,6 +19,7 @@ routes = { "/quote" = "quote", "/notify" = "notify" }
 max_body_bytes = 2097152
 header_read_timeout_ms = 60000
 idle_timeout_ms = 60000
+http2 = false
 ```
 
 Each route runs its plan for `GET` and `POST`. The request body (empty for a
@@ -27,8 +28,15 @@ Each route runs its plan for `GET` and `POST`. The request body (empty for a
 back as the response, with a status taken from its kind: 200 for success, and
 for failures the mapping in [Errors and deadlines](../core/errors.md).
 
-The listener speaks HTTP/1.1 and HTTP/2 over plain TCP (h2c, with prior
-knowledge). A body larger than `max_body_bytes` gets 413.
+The listener speaks HTTP/1.1. With `http2 = true` it also accepts HTTP/2 over
+plain TCP (h2c, with prior knowledge) on the same port, and tells the two apart
+by the connection's first bytes. This is Spring Boot's `server.http2.enabled`,
+off by default as there. Unlike Tomcat, the listener does not accept the
+HTTP/1.1 `Upgrade: h2c` header, which HTTP/2's current specification (RFC
+9113) dropped; an h2c client must use prior knowledge. Without `http2`, an
+h2c client sees its connection close and never gets HTTP/2 frames.
+
+A body larger than `max_body_bytes` gets 413.
 
 ## gRPC
 

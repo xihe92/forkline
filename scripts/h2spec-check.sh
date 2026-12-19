@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # HTTP/2 conformance: run h2spec (github.com/summerwind/h2spec) against the
-# echo example's HTTP listener (h2c) and gRPC listener, and fail on any
+# echo example's HTTP listener (h2c, with http2 = true) and gRPC listener, and fail on any
 # failure not in scripts/h2spec-allow.txt.
 #
 #   scripts/h2spec-check.sh [out_dir=target/h2spec]
@@ -22,6 +22,7 @@ cat > "$OUT/server.toml" <<TOML
 [[http]]
 addr = "127.0.0.1:18383"
 routes = { "/echo" = "echo" }
+http2 = true
 [[grpc]]
 addr = "127.0.0.1:18384"
 methods = { Echo = "echo" }

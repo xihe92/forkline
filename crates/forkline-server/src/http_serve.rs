@@ -1,6 +1,6 @@
-//! The accept loop for the HTTP, gRPC and admin listeners: HTTP/1.1 and
-//! HTTP/2 without TLS (h2c), or HTTP/2 only for gRPC, with a header-read
-//! timeout, an idle timeout and graceful shutdown.
+//! The accept loop for the HTTP, gRPC and admin listeners: HTTP/1.1 only,
+//! HTTP/1.1 and HTTP/2 without TLS (h2c), or HTTP/2 only for gRPC, with a
+//! header-read timeout, an idle timeout and graceful shutdown.
 //!
 //! Neither `axum::serve` nor tonic's server closes idle connections, and
 //! `axum::serve` sets no header-read timeout (hyper's needs a timer it
@@ -38,7 +38,10 @@ pub(crate) struct Timeouts {
 /// Which HTTP versions a listener speaks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Versions {
-    /// HTTP/1.1 and HTTP/2 with prior knowledge (h2c).
+    /// HTTP/1.1 only: no look at the first bytes for the HTTP/2 preface.
+    Http1,
+    /// HTTP/1.1 and HTTP/2 with prior knowledge (h2c), told apart by the
+    /// connection's first bytes.
     Both,
     /// HTTP/2 only (gRPC).
     Http2,
@@ -90,7 +93,11 @@ fn builder(versions: Versions, timeouts: Timeouts) -> auto::Builder<TokioExecuto
     builder.http1().timer(TokioTimer::new()).header_read_timeout(timeouts.header_read);
     // A timer for HTTP/2 too: hyper needs one for any HTTP/2 timeout.
     builder.http2().timer(TokioTimer::new());
-    if versions == Versions::Http2 { builder.http2_only() } else { builder }
+    match versions {
+        Versions::Http1 => builder.http1_only(),
+        Versions::Both => builder,
+        Versions::Http2 => builder.http2_only(),
+    }
 }
 
 /// Serve one connection over any byte stream, as the listener would serve

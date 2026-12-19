@@ -110,7 +110,7 @@ impl std::fmt::Debug for Hooks {
 /// All listeners bound; call [`BoundServer::run`] to serve.
 #[derive(Debug)]
 pub struct BoundServer {
-    http: Vec<(TcpListener, axum::Router, http_serve::Timeouts)>,
+    http: Vec<(TcpListener, axum::Router, http_serve::Versions, http_serve::Timeouts)>,
     grpc: Vec<(TcpListener, grpc::GrpcPlans, http_serve::Timeouts)>,
     tcp: Vec<(TcpListener, TcpListenerConfig, Gate)>,
     admin: Option<(TcpListener, axum::Router, AdminThreads)>,
@@ -160,7 +160,7 @@ impl BoundServer {
             listener_labels.push(format!("http:{addr}"));
             let gate = Gate::new(admission.clone(), format!("http:{addr}"), hard_stop.clone());
             let router = http::gated_router(engine.clone(), &listener.routes, listener.max_body_bytes, gate);
-            server.http.push((tcp, router, listener.timeouts()));
+            server.http.push((tcp, router, listener.versions(), listener.timeouts()));
         }
         for listener in &config.grpc {
             let tcp = bind(listener.addr).await?;
@@ -225,10 +225,10 @@ impl BoundServer {
             None => None,
         };
         let mut listeners: JoinSet<Result<(), ServerError>> = JoinSet::new();
-        for (tcp, router, timeouts) in self.http {
+        for (tcp, router, versions, timeouts) in self.http {
             let stop = shutdown.clone();
             listeners.spawn(async move {
-                http_serve::serve(tcp, router, http_serve::Versions::Both, timeouts, stop).await;
+                http_serve::serve(tcp, router, versions, timeouts, stop).await;
                 Ok(())
             });
         }
@@ -345,8 +345,14 @@ fn start_admin(
             runtime.block_on(async {
                 match TcpListener::from_std(std_tcp) {
                     Ok(tcp) => {
-                        http_serve::serve(tcp, router, http_serve::Versions::Both, ADMIN_TIMEOUTS, thread_stop.clone())
-                            .await;
+                        http_serve::serve(
+                            tcp,
+                            router,
+                            http_serve::Versions::Http1,
+                            ADMIN_TIMEOUTS,
+                            thread_stop.clone(),
+                        )
+                        .await;
                     }
                     Err(e) => tracing::error!(error = %e, "the admin server cannot take over its socket"),
                 }

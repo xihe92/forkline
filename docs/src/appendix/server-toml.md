@@ -21,6 +21,7 @@ changes need a restart. Unknown keys are rejected.
 | `max_body_bytes` | integer | `2097152` | Largest request body; larger gets 413 |
 | `header_read_timeout_ms` | integer | `60000` | Time a client may take to send a request's headers (HTTP/1) |
 | `idle_timeout_ms` | integer | `60000` | Close a connection with no request in flight for this long |
+| `http2` | boolean | `false` | Also accept HTTP/2 without TLS (h2c, prior knowledge) on the same port |
 
 ### `[[grpc]]`, one per gRPC listener
 

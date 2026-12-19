@@ -6,6 +6,7 @@ routes = { "/quote" = "quote", "/notify" = "notify" }
 max_body_bytes = 2097152          # 2 MiB; larger bodies get 413
 header_read_timeout_ms = 60000    # HTTP/1: time to send a request's headers
 idle_timeout_ms = 60000           # close connections idle this long
+http2 = false                     # true: also accept HTTP/2 without TLS (h2c)
 
 [[grpc]]
 addr = "0.0.0.0:50051"

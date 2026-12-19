@@ -106,11 +106,12 @@ fn to_response(result: Result<Reply, EngineError>) -> Response {
     }
 }
 
-/// Serve one HTTP connection (HTTP/1.1 or h2c) over any byte stream, without
-/// admission control, with 1 s timeouts. For fuzzing; servers use the
+/// Serve one HTTP connection over any byte stream, without admission
+/// control, with 1 s timeouts: HTTP/1.1 only, or HTTP/1.1 and h2c with
+/// `http2`, as a listener's `http2` setting. For fuzzing; servers use the
 /// listeners configured in `server.toml`.
 #[doc(hidden)]
-pub async fn serve_stream<IO>(stream: IO, engine: Arc<Engine>, routes: &BTreeMap<String, String>)
+pub async fn serve_stream<IO>(stream: IO, engine: Arc<Engine>, routes: &BTreeMap<String, String>, http2: bool)
 where
     IO: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
 {
@@ -118,5 +119,6 @@ where
         header_read: std::time::Duration::from_secs(1),
         idle: std::time::Duration::from_secs(1),
     };
-    crate::http_serve::serve_stream(stream, router(engine, routes), crate::http_serve::Versions::Both, timeouts).await;
+    let versions = if http2 { crate::http_serve::Versions::Both } else { crate::http_serve::Versions::Http1 };
+    crate::http_serve::serve_stream(stream, router(engine, routes), versions, timeouts).await;
 }

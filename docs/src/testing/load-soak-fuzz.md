@@ -63,7 +63,7 @@ to one part of Forkline and checks it never panics and always ends cleanly:
 | `plans` | Any text as `plans.toml` |
 | `config` | Any text as `services.toml` or `server.toml` |
 | `tcp_frames` | Any byte stream into the TCP listener |
-| `http_request` | Any bytes into an HTTP connection (HTTP/1.1, or h2c after the preface) |
+| `http_request` | Any bytes into an HTTP connection, with `http2` on (HTTP/1.1, or h2c after the preface) or off (HTTP/1.1 only, never answered in HTTP/2) |
 | `grpc_frames` | Any HTTP/2 frames into a gRPC connection |
 
 ```sh
@@ -73,7 +73,8 @@ cd fuzz && cargo +nightly fuzz run plans corpus/plans -- -max_total_time=300
 ## HTTP/2 conformance
 
 `scripts/h2spec-check.sh` runs [h2spec](https://github.com/summerwind/h2spec)
-against the HTTP listener (over h2c) and the gRPC listener. The few expected
+against the HTTP listener (over h2c, with `http2 = true`) and the gRPC
+listener. The few expected
 failures are listed, each with its reason, in `scripts/h2spec-allow.txt`.
 
 ## What runs in CI

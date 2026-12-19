@@ -613,15 +613,66 @@ async fn http_keep_alive_serves_several_requests_on_one_connection() {
     s.stop().await;
 }
 
+/// [`listeners`] with `http2 = true` on the HTTP listener.
+fn listeners_with_http2() -> String {
+    let config = listeners("");
+    assert!(config.contains("max_body_bytes = 64\n"));
+    config.replacen("max_body_bytes = 64\n", "max_body_bytes = 64\nhttp2 = true\n", 1)
+}
+
+/// The HTTP/2 preface and an empty SETTINGS frame, as an h2c client opens.
+const H2C_OPENING: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0";
+
+/// Whatever came back is HTTP/1 or nothing, never HTTP/2 frames.
+fn assert_not_http2(text: &str) {
+    assert!(text.is_empty() || text.starts_with("HTTP/1."), "answered in HTTP/2: {text:?}");
+}
+
 #[tokio::test]
-async fn http2_without_tls_is_served_on_the_http_listener() {
-    let s = start(&listeners(""), engine(1000), Hooks::default()).await;
+async fn http2_without_tls_is_served_when_the_listener_turns_it_on() {
+    let s = start(&listeners_with_http2(), engine(1000), Hooks::default()).await;
     let client = reqwest::Client::builder().http2_prior_knowledge().build().unwrap();
     let res = client.post(s.http("/p")).body("h2c").send().await.unwrap();
     assert_eq!(res.version(), http::Version::HTTP_2);
     assert_eq!(res.status(), 200);
     assert_eq!(res.text().await.unwrap(), "h2c");
     drop(client);
+    // HTTP/1.1 on the same port.
+    let res = reqwest::Client::new().post(s.http("/p")).body("h1").send().await.unwrap();
+    assert_eq!(res.version(), http::Version::HTTP_11);
+    assert_eq!(res.text().await.unwrap(), "h1");
+    s.stop().await;
+}
+
+#[tokio::test]
+async fn an_http_listener_speaks_http1_only_by_default() {
+    let s = start(&listeners(""), engine(1000), Hooks::default()).await;
+    let res = reqwest::Client::new().post(s.http("/p")).body("h1").send().await.unwrap();
+    assert_eq!(res.version(), http::Version::HTTP_11);
+    assert_eq!(res.text().await.unwrap(), "h1");
+    // An h2c client gets no HTTP/2 answer: its connection closes.
+    let client = reqwest::Client::builder().http2_prior_knowledge().build().unwrap();
+    assert!(client.post(s.http("/p")).body("h2c").send().await.is_err(), "h2c was served");
+    drop(client);
+    let mut conn = TcpStream::connect(s.addrs.http.unwrap()).await.unwrap();
+    conn.write_all(H2C_OPENING).await.unwrap();
+    let (text, closed) = read_until_closed(&mut conn, Duration::from_secs(2)).await;
+    assert!(closed, "the connection stayed open");
+    assert_not_http2(&text);
+    drop(conn);
+    s.stop().await;
+}
+
+#[tokio::test]
+async fn the_admin_listener_speaks_http1_only() {
+    let s = start(&listeners("[admin]\naddr = \"127.0.0.1:0\"\n"), engine(1000), Hooks::default()).await;
+    assert_eq!(reqwest::get(s.admin("/readyz")).await.unwrap().status(), 200);
+    let mut conn = TcpStream::connect(s.addrs.admin.unwrap()).await.unwrap();
+    conn.write_all(H2C_OPENING).await.unwrap();
+    let (text, closed) = read_until_closed(&mut conn, Duration::from_secs(2)).await;
+    assert!(closed, "the connection stayed open");
+    assert_not_http2(&text);
+    drop(conn);
     s.stop().await;
 }
 

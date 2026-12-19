@@ -1,7 +1,9 @@
-//! Any bytes into an HTTP listener connection (HTTP/1.1, or h2c when the
-//! input starts with the HTTP/2 preface), over an in-memory stream: the server
-//! never panics, always closes the connection, answers with well-formed
-//! HTTP/1 status lines or HTTP/2 frames, and leaves no task behind.
+//! Any bytes into an HTTP listener connection, over an in-memory stream. The
+//! first input byte picks the listener: odd is `http2 = true` (HTTP/1.1, or
+//! h2c when the rest starts with the HTTP/2 preface), even is the default,
+//! HTTP/1.1 only. The server never panics, always closes the connection,
+//! answers with well-formed HTTP/1 status lines or HTTP/2 frames (never
+//! HTTP/2 when HTTP/1.1 only), and leaves no task behind.
 #![no_main]
 
 use std::collections::BTreeMap;
@@ -18,10 +20,12 @@ static RUNTIME: LazyLock<tokio::runtime::Runtime> =
 static ENGINE: LazyLock<Arc<Engine>> = LazyLock::new(forkline_fuzz::engine);
 static ROUTES: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| BTreeMap::from([("/p".into(), "p".into())]));
 
-fuzz_target!(|data: &[u8]| {
+fuzz_target!(|input: &[u8]| {
+    let Some((mode, data)) = input.split_first() else { return };
+    let http2 = mode & 1 == 1;
     RUNTIME.block_on(async {
         let (mut client, server) = tokio::io::duplex(1 << 20);
-        let task = tokio::spawn(forkline_server::http::serve_stream(server, ENGINE.clone(), &ROUTES));
+        let task = tokio::spawn(forkline_server::http::serve_stream(server, ENGINE.clone(), &ROUTES, http2));
         let _ = client.write_all(data).await;
         let _ = client.shutdown().await;
         let mut out = Vec::new();
@@ -33,7 +37,9 @@ fuzz_target!(|data: &[u8]| {
         // which skips blank-line bytes (CR, LF) before a request, so a preface
         // after them is served as HTTP/2. Older versions answer in HTTP/1.
         let blank = data.iter().take_while(|b| matches!(b, b'\r' | b'\n')).count();
-        if data.starts_with(H2_PREFACE) || (data[blank..].starts_with(H2_PREFACE) && !out.starts_with(b"HTTP/1.")) {
+        let preface =
+            data.starts_with(H2_PREFACE) || (data[blank..].starts_with(H2_PREFACE) && !out.starts_with(b"HTTP/1."));
+        if http2 && preface {
             assert_h2_frames(&out);
         } else if !out.is_empty() {
             // HTTP/1.0 requests are answered in HTTP/1.0.

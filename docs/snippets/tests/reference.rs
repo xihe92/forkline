@@ -29,7 +29,7 @@ fn every_server_toml_key_is_documented_and_the_example_parses() {
     config.build_pools().unwrap();
     let ServerConfig { runtime, http, grpc, telemetry, shutdown, tcp, admin, admission, reload, pools } = config;
     let RuntimeConfig { worker_threads: _, max_blocking_threads: _, slow_poll_ms: _ } = runtime;
-    let HttpListener { addr: _, routes: _, max_body_bytes: _, header_read_timeout_ms: _, idle_timeout_ms: _ } =
+    let HttpListener { addr: _, routes: _, max_body_bytes: _, header_read_timeout_ms: _, idle_timeout_ms: _, http2: _ } =
         http.into_iter().next().unwrap();
     let GrpcListener { addr: _, methods: _, idle_timeout_ms: _ } = grpc.into_iter().next().unwrap();
     let TelemetryConfig { log_format: _, filter: _, otlp_endpoint: _, service_name: _ } = telemetry;
@@ -51,6 +51,7 @@ fn every_server_toml_key_is_documented_and_the_example_parses() {
             "max_body_bytes",
             "header_read_timeout_ms",
             "idle_timeout_ms",
+            "http2",
             "methods",
             "log_format",
             "filter",
