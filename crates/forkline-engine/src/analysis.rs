@@ -31,6 +31,9 @@ pub struct ExecPlan {
     pub(crate) metrics: std::sync::Arc<crate::metrics_handles::PlanMetrics>,
     /// The engine's slow-poll setting.
     pub(crate) slow: std::sync::Arc<crate::slow_poll::SlowPoll>,
+    /// For each `call` or `for_each` node, the plan it runs, from the same
+    /// snapshot; `None` for other nodes.
+    pub(crate) callees: Vec<Option<std::sync::Arc<ExecPlan>>>,
 }
 
 impl ExecPlan {
@@ -109,7 +112,20 @@ impl ExecPlan {
                     .collect()
             })
             .collect();
-        Self { compiled, reach, owner, owned_joins, only_to, engraved, encode, metrics, slow }
+        let callees = vec![None; n];
+        Self { compiled, reach, owner, owned_joins, only_to, engraved, encode, metrics, slow, callees }
+    }
+
+    /// Point each `call` and `for_each` node at the plan it runs. `plans`
+    /// must hold every plan this one calls.
+    pub(crate) fn with_callees(mut self, plans: &std::collections::BTreeMap<String, std::sync::Arc<ExecPlan>>) -> Self {
+        self.callees = self
+            .compiled
+            .nodes
+            .iter()
+            .map(|node| node.call.as_ref().and_then(|c| plans.get(&*c.plan).cloned()))
+            .collect();
+        self
     }
 
     /// Share an engine's slow-poll setting.
@@ -130,8 +146,9 @@ impl ExecPlan {
         self.reach.get(from).is_some_and(|bits| bits.contains(to))
     }
 
-    /// True when a path at `node` can still produce the reply.
+    /// True when a path at `node` can still produce the reply, or for a
+    /// called plan, end it: every path of a called plan can.
     pub(crate) fn leads_to_encode(&self, node: NodeId) -> bool {
-        self.encode.is_some_and(|e| e == node || self.reaches(node, e))
+        self.compiled.is_called() || self.encode.is_some_and(|e| e == node || self.reaches(node, e))
     }
 }

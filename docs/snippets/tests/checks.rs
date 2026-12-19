@@ -31,6 +31,10 @@ const EXAMPLES: &[(&str, bool)] = &[
     ("join_settles", true),
     ("goes_round", false),
     ("dead_end_arm", true),
+    ("called_reads_input", true),
+    ("called_writes_input", false),
+    ("called_output_missing", false),
+    ("called_two_ends", false),
 ];
 
 fn golden(path: &Path, text: &str) {
@@ -76,7 +80,11 @@ fn each_example_is_checked_and_drawn_as_the_book_shows() {
         // file, with each node's kind taken from its module.
         let mut view = GraphView::from_config(name, plan).unwrap();
         for node in &mut view.nodes {
-            let module = &plan.nodes[&node.name].module;
+            let node_cfg = &plan.nodes[&node.name];
+            let Some(module) = node_cfg.module.as_deref() else {
+                node.kind = GraphKind::Module; // a call or for_each node
+                continue;
+            };
             node.kind = match registry.get(module).unwrap().kind() {
                 NodeKind::Decode => GraphKind::Decode,
                 NodeKind::Module => GraphKind::Module,

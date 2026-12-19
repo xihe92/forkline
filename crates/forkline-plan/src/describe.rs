@@ -22,10 +22,16 @@ pub struct PlanDescription {
     pub time_budget_ms: u64,
     /// What a join does with a conflict: `"error"` or `"drop"`.
     pub on_conflict: &'static str,
-    /// The decode node.
+    /// The node every run starts at: the decode node of a served plan.
     pub root: String,
-    /// The node that answers a failed request.
-    pub terminal: String,
+    /// The node that answers a failed request; `null` for a called plan.
+    pub terminal: Option<String>,
+    /// A called plan's inputs, set by the caller.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<String>,
+    /// A called plan's outputs, handed back to the caller.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<String>,
     /// Every node, in name order.
     pub nodes: Vec<NodeDescription>,
     /// Every link, in the plan's order per source node.
@@ -34,7 +40,7 @@ pub struct PlanDescription {
     /// and read it.
     pub keys: Vec<KeyLineage>,
     /// Leaves other than the encode node and the terminal: paths that keep
-    /// running after the reply.
+    /// running after the reply. A called plan has none: every leaf ends it.
     pub detached: Vec<String>,
     /// Load-time warnings, one sentence each.
     pub warnings: Vec<String>,
@@ -45,7 +51,7 @@ pub struct PlanDescription {
 pub struct NodeDescription {
     /// Node name.
     pub name: String,
-    /// Registered module name.
+    /// Registered module name, or `call <plan>` or `for_each <plan>`.
     pub module: String,
     /// `decode`, `module`, `branch`, `multibranch`, `join`, `encode` or `terminal`.
     pub kind: &'static str,
@@ -124,6 +130,31 @@ pub fn describe(plan: &CompiledPlan, options: DescribeOptions) -> PlanDescriptio
     let mut detached = Vec::new();
     for (id, node) in plan.nodes.iter().enumerate() {
         let mut contract = Vec::with_capacity(node.contract.len());
+        if let Some(call) = &node.call {
+            for (key, slot, access) in call_keys(plan, call) {
+                let Some(info) = plan.keys.info(slot) else { continue };
+                let entry = lineage.entry(key.clone()).or_insert_with(|| KeyLineage {
+                    key: key.clone(),
+                    type_name: short_type_name(info.type_name),
+                    written_by: Vec::new(),
+                    erased_by: Vec::new(),
+                    read_by: Vec::new(),
+                });
+                let me = node.name.to_string();
+                if access == Access::Engraved {
+                    entry.written_by.push(me)
+                } else {
+                    entry.read_by.push(me)
+                }
+                contract.push(ContractKey {
+                    module_key: None,
+                    key,
+                    access: access_name(access),
+                    type_name: short_type_name(info.type_name),
+                    type_path: info.type_name,
+                });
+            }
+        }
         for (spec, &slot) in node.contract.iter().zip(node.slots.iter()) {
             let key = plan.keys.info(slot).map_or(spec.name, |k| &*k.name).to_owned();
             let type_path = (spec.type_name)();
@@ -156,7 +187,7 @@ pub fn describe(plan: &CompiledPlan, options: DescribeOptions) -> PlanDescriptio
             });
         }
         let kind = node.kind();
-        if node.children.is_empty() && kind != NodeKind::Encode && id != plan.terminal {
+        if node.children.is_empty() && kind != NodeKind::Encode && Some(id) != plan.terminal && !plan.is_called() {
             detached.push(node.name.to_string());
         }
         nodes.push(NodeDescription {
@@ -178,13 +209,31 @@ pub fn describe(plan: &CompiledPlan, options: DescribeOptions) -> PlanDescriptio
             OnConflict::Drop => "drop",
         },
         root: name_of(plan.root),
-        terminal: name_of(plan.terminal),
+        terminal: plan.terminal.map(name_of),
+        inputs: plan.inputs.iter().map(|(k, _)| k.to_string()).collect(),
+        outputs: plan.outputs.iter().map(|(k, _)| k.to_string()).collect(),
         nodes,
         edges,
         keys: lineage.into_values().collect(),
         detached,
         warnings: plan.warnings.iter().map(|w| w.message.clone()).collect(),
     }
+}
+
+/// The keys a `call` or `for_each` node passes and receives, in this plan:
+/// read for what it passes, engraved for what it receives.
+fn call_keys(plan: &CompiledPlan, call: &crate::compile::CallNode) -> Vec<(String, forkline_core::Slot, Access)> {
+    let name = |slot| plan.keys.info(slot).map_or_else(String::new, |k| k.name.to_string());
+    let mut keys = Vec::new();
+    if let Some(each) = &call.each {
+        keys.push((name(each.list), each.list, Access::Read));
+    }
+    keys.extend(call.inputs.iter().map(|&(_, slot)| (name(slot), slot, Access::Read)));
+    keys.extend(call.outputs.iter().map(|o| (name(o.to), o.to, Access::Engraved)));
+    if let Some(slot) = call.each.as_ref().and_then(|e| e.failed) {
+        keys.push((name(slot), slot, Access::Engraved));
+    }
+    keys
 }
 
 fn access_name(access: Access) -> &'static str {

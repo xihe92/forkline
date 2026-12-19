@@ -77,17 +77,43 @@ fn every_server_toml_key_is_documented_and_the_example_parses() {
 
 #[test]
 fn every_plans_and_services_key_is_documented() {
-    use forkline::plan::{NodeConfig, OnConflict, PlanConfig};
+    use forkline::plan::{NodeConfig, OnConflict, OnError, PlanConfig};
     use forkline_services::grpc::GrpcSettings;
     use forkline_services::http::HttpSettings;
     use forkline_services::{BreakerConfig, ServicesFile, StackConfig};
 
     let plans = forkline::plan::PlansFile::load(format!("{}/plans.toml", env!("CARGO_MANIFEST_DIR"))).unwrap();
-    let PlanConfig { root: _, terminal: _, time_budget_ms: _, on_conflict, choice_cases: _, links: _, nodes } =
-        plans.plans["quote"].clone();
-    let NodeConfig { module: _, rename: _, config: _, spawn: _ } = nodes["decode"].clone();
+    let PlanConfig {
+        root: _,
+        terminal: _,
+        inputs: _,
+        outputs: _,
+        time_budget_ms: _,
+        on_conflict,
+        choice_cases: _,
+        links: _,
+        nodes,
+    } = plans.plans["quote"].clone();
+    let NodeConfig {
+        module: _,
+        call: _,
+        for_each: _,
+        plan: _,
+        as_key: _,
+        inputs: _,
+        outputs: _,
+        concurrency: _,
+        on_error,
+        failed: _,
+        rename: _,
+        config: _,
+        spawn: _,
+    } = nodes["decode"].clone();
     match on_conflict {
         OnConflict::Drop | OnConflict::Error => {}
+    }
+    match on_error {
+        Some(OnError::Fail | OnError::Collect) | None => {}
     }
 
     let services = ServicesFile::from_toml_str(&example("services.toml")).unwrap();
@@ -113,12 +139,21 @@ fn every_plans_and_services_key_is_documented() {
         &[
             "root",
             "terminal",
+            "inputs",
+            "outputs",
             "time_budget_ms",
             "on_conflict",
             "choice_cases",
             "links",
             "nodes",
             "module",
+            "call",
+            "for_each",
+            "plan",
+            "as",
+            "concurrency",
+            "on_error",
+            "failed",
             "config",
             "rename",
             "spawn",

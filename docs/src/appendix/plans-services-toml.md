@@ -14,8 +14,10 @@ node's `config` table, which belongs to the module.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `root` | string | required | Node every request starts at; runs a decode module |
-| `terminal` | string | required | Node that answers when the plan fails; runs a terminal module |
+| `root` | string | required | Node every run starts at; in a served plan, it runs a decode module |
+| `terminal` | string | none | Node that answers when a served plan fails; runs a terminal module. A plan without one is a called plan (see [Calling plans](../core/calling-plans.md)) |
+| `inputs` | list of strings | `[]` | A called plan's keys, set by the caller before its first node runs |
+| `outputs` | list of strings | `[]` | A called plan's keys, handed back to the caller; each engraved on every path to the end |
 | `time_budget_ms` | integer | `1000` | Time a request may take, from when it was received |
 | `on_conflict` | `"error"` or `"drop"` | `"error"` | What a join does with a key several paths changed that it didn't write |
 | `choice_cases` | integer | `1024` | Most combinations of branch choices the data check tries for one read it can't settle at once; `0` tries none (see [What is checked](../core/plans.md#what-is-checked-when-a-plan-loads)) |
@@ -26,10 +28,19 @@ node's `config` table, which belongs to the module.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `module` | string | required | Name the module was registered under |
-| `config` | table | none | The module's settings, parsed into its `Config` type |
-| `rename` | table | `{}` | `{ local_key = "plan_key" }` for this node |
-| `spawn` | boolean | `false` | On a fork or multibranch: run each path on its own task |
+| `module` | string | one of three | Name the module was registered under |
+| `call` | string | one of three | A called plan to run once (see [Calling plans](../core/calling-plans.md)) |
+| `for_each` | string | one of three | A list key: run `plan` once per element |
+| `plan` | string | required with `for_each` | The called plan to run per element |
+| `as` | string | required with `for_each` | The called plan's input that receives each element |
+| `inputs` | table | `{}` | `call` and `for_each`: `{ called_key = "caller_key" }`, the called plan's inputs; a `for_each` passes the same value to every run |
+| `outputs` | table | `{}` | `call` and `for_each`: `{ called_key = "caller_key" }`, the called plan's outputs; a `for_each` collects them into lists, in input order |
+| `concurrency` | integer | `1` | `for_each`: runs that may go at once |
+| `on_error` | `"fail"` or `"collect"` | `"fail"` | `for_each`: what a failed run does: fail the node, or leave the element out and list it under `failed` |
+| `failed` | string | required with `"collect"` | `for_each`: the key listing the failed elements as `ElementFailure { index, kind, message }` |
+| `config` | table | none | A module's settings, parsed into its `Config` type |
+| `rename` | table | `{}` | A module's `{ local_key = "plan_key" }` for this node |
+| `spawn` | boolean | `false` | On a fork or multibranch: run each path on its own task. On a `for_each`: run each run on its own task |
 
 The checks a plan must pass are listed in
 [Plans](../core/plans.md#what-is-checked-when-a-plan-loads).

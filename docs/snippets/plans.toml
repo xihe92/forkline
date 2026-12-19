@@ -76,3 +76,42 @@ price  = { module = "PriceViaPlan" }
 encode = { module = "QuoteEncoder" }
 error  = { module = "JsonError" }
 # ANCHOR_END: price
+
+# ANCHOR: calling
+# Called once per item: no terminal, so it is a called plan.
+[plans.price_item]
+inputs  = ["item", "discount_percent"]
+outputs = ["line_cents"]
+root = "line"
+
+[plans.price_item.nodes]
+line = { module = "LinePrice" }
+
+# Called once per order: prices every item, then adds the lines up.
+[plans.price_cart]
+inputs  = ["order"]
+outputs = ["price_cents"]
+time_budget_ms = 50
+root = "items"
+links = ["items -> each", "each -> sum"]
+
+[plans.price_cart.nodes]
+items = { module = "Items" }
+each  = { for_each = "items", as = "item", plan = "price_item",
+          inputs = { discount_percent = "discount_percent" },
+          outputs = { line_cents = "lines" }, concurrency = 4 }
+sum   = { module = "SumLines" }
+
+# A served plan that calls `price_cart`.
+[plans.cart_quote]
+root = "decode"
+terminal = "error"
+time_budget_ms = 100
+links = ["decode -> price", "price -> encode"]
+
+[plans.cart_quote.nodes]
+decode = { module = "OrderDecoder" }
+price  = { call = "price_cart", inputs = { order = "order" }, outputs = { price_cents = "price_cents" } }
+encode = { module = "QuoteEncoder" }
+error  = { module = "JsonError" }
+# ANCHOR_END: calling

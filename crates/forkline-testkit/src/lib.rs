@@ -111,6 +111,10 @@ pub enum TestError {
         /// The key.
         key: String,
     },
+    /// A called plan run by [`run_called_plan`] failed, or the engine
+    /// refused to run it.
+    #[error("{0}")]
+    Plan(String),
     /// The module held the thread longer than [`Harness::max_poll`] allows in
     /// one poll (or one call, for the synchronous kinds).
     #[error(
@@ -227,6 +231,29 @@ impl Outputs {
         v.sort_unstable();
         v
     }
+}
+
+/// Run a called plan of `engine` with `inputs` for its inputs, and read its
+/// outputs by key, as a `call` node would hand them back.
+///
+/// ```ignore
+/// let out = run_called_plan(&engine, "price_item", inputs! { item: tea, tier: Tier::Gold }).await?;
+/// assert_eq!(out.get::<Line>("line").unwrap().cents, 350);
+/// ```
+pub async fn run_called_plan(
+    engine: &forkline_engine::Engine,
+    plan: &str,
+    inputs: Inputs,
+) -> Result<Outputs, TestError> {
+    let values = inputs.values.into_iter().map(|(key, _, _, value)| (key, value)).collect();
+    let out = engine.call_with(plan, values).await.map_err(|e| TestError::Plan(e.to_string()))?;
+    let names: Vec<String> = out.keys().cloned().collect();
+    let mut map = RequestMap::with_slots(names.len());
+    for (i, value) in out.into_values().enumerate() {
+        map.set_raw(Slot::try_from(i).unwrap_or(Slot::MAX), Some(value));
+    }
+    map.clear_dirty();
+    Ok(Outputs { map, names })
 }
 
 /// The result of [`Harness::run_join`] and [`Harness::run_partial_join`].

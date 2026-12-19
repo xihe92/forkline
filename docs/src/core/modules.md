@@ -98,7 +98,7 @@ Every method gets `cx: &Ctx`, the request's context:
 | `cx.request_id()`, `cx.plan()`, `cx.span()` | The request's id, plan name and tracing span |
 | `cx.service::<T>(name)` | A service, looked up per request (prefer `build_with`) |
 | `cx.blocking(work)` | Runs synchronous work off the worker threads |
-| `cx.execute_plan(plan, body)` | Runs another plan inline; see [Subplans](subplans.md) |
+| `cx.execute_plan(plan, body)` | Runs another served plan inline; see [Calling plans](calling-plans.md#choosing-a-plan-at-run-time) |
 
 ## Errors
 

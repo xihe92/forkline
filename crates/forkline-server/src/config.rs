@@ -428,15 +428,27 @@ impl ServerConfig {
         http.chain(grpc).chain(tcp).cloned().collect()
     }
 
-    /// Check that every route and method names a loaded plan.
+    /// Check that every route and method names a loaded, served plan.
     pub fn validate(&self, engine: &Engine) -> Result<(), String> {
         let mut problems = Vec::new();
+        // Why a listener can't run `plan`, if it can't.
+        let unservable = |plan: &str| {
+            if !engine.has_plan(plan) {
+                Some(format!("unknown plan `{plan}`"))
+            } else if engine.has_called_plan(plan) {
+                Some(format!(
+                    "plan `{plan}`, a called plan (it has no terminal), which only a `call` or `for_each` node can run"
+                ))
+            } else {
+                None
+            }
+        };
         if self.http.is_empty() && self.grpc.is_empty() && self.tcp.is_empty() {
             problems.push("no listeners configured".to_owned());
         }
         for l in &self.tcp {
-            if !engine.has_plan(&l.plan) {
-                problems.push(format!("tcp {}: unknown plan `{}`", l.addr, l.plan));
+            if let Some(why) = unservable(&l.plan) {
+                problems.push(format!("tcp {}: {why}", l.addr));
             }
             if l.max_frame_bytes == 0 || l.max_in_flight_per_connection == 0 {
                 problems.push(format!("tcp {}: max_frame_bytes and max_in_flight_per_connection must be > 0", l.addr));
@@ -469,8 +481,8 @@ impl ServerConfig {
                 if !path.starts_with('/') {
                     problems.push(format!("http {}: route `{path}` must start with `/`", l.addr));
                 }
-                if !engine.has_plan(plan) {
-                    problems.push(format!("http {}: route `{path}` names unknown plan `{plan}`", l.addr));
+                if let Some(why) = unservable(plan) {
+                    problems.push(format!("http {}: route `{path}` names {why}", l.addr));
                 }
             }
         }
@@ -482,8 +494,8 @@ impl ServerConfig {
                 if method.is_empty() || method.contains('/') {
                     problems.push(format!("grpc {}: `{method}` is not a valid method name", l.addr));
                 }
-                if !engine.has_plan(plan) {
-                    problems.push(format!("grpc {}: method `{method}` names unknown plan `{plan}`", l.addr));
+                if let Some(why) = unservable(plan) {
+                    problems.push(format!("grpc {}: method `{method}` names {why}", l.addr));
                 }
             }
         }

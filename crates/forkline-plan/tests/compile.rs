@@ -336,7 +336,7 @@ fn joins_need_two_parents_and_multi_parent_nodes_must_be_joins() {
 fn spawn_only_on_forks() {
     let text = CHAIN.replace(r#"suffix = "!" }"#, r#"suffix = "!" }, spawn = true"#);
     let e = errors(&text);
-    assert!(e.iter().any(|m| m.contains("`spawn = true` only applies to a fork or a multibranch")), "{e:?}");
+    assert!(e.iter().any(|m| m.contains("`spawn = true` only applies to a fork, a multibranch")), "{e:?}");
     // A branch runs one path, so there is nothing to spawn alongside it.
     let text = CHAIN
         .replace(r#""decode -> work""#, r#""decode -> pick", "pick -> work : a", "pick -> other : b""#)

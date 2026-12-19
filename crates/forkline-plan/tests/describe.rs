@@ -133,7 +133,7 @@ fn compiled() -> forkline_plan::CompiledPlan {
 fn a_plan_is_described_with_contracts_lineage_and_what_it_uses() {
     let d = describe(&compiled(), DescribeOptions::default());
     assert_eq!((d.name.as_str(), d.time_budget_ms, d.on_conflict), ("quote", 80, "drop"));
-    assert_eq!((d.root.as_str(), d.terminal.as_str()), ("decode", "error"));
+    assert_eq!((d.root.as_str(), d.terminal.as_deref()), ("decode", Some("error")));
     assert_eq!(d.detached, ["audit"]);
 
     let price = d.nodes.iter().find(|n| n.name == "price").unwrap();

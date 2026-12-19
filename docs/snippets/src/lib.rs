@@ -406,6 +406,96 @@ impl Module for PriceViaPlan {
 }
 // ANCHOR_END: subplan
 
+// ANCHOR: calling
+forkline::interface! {
+    /// Takes the items out of the order, and sets the discount.
+    pub struct ItemsIo {
+        read order:            Order,
+        engraved items:        Vec<Item>,
+        engraved discount_percent: u64,
+    }
+}
+
+/// Ten percent off orders of three items or more.
+#[derive(Debug)]
+pub struct Items;
+
+impl Build for Items {
+    type Config = NoConfig;
+    fn build(_: NoConfig) -> Result<Self, BuildError> {
+        Ok(Self)
+    }
+}
+
+impl Module for Items {
+    type Io<'a> = ItemsIo<'a>;
+    async fn call(&self, _cx: &Ctx, mut io: ItemsIo<'_>) -> Result<(), NodeError> {
+        let items = io.order().items.clone();
+        io.set_discount_percent(if items.len() >= 3 { 10 } else { 0 });
+        io.set_items(items);
+        Ok(())
+    }
+}
+
+forkline::interface! {
+    /// Prices one item: what the called plan `price_item` does per item.
+    pub struct LineIo {
+        read item:             Item,
+        read discount_percent: u64,
+        engraved line_cents:   u64,
+    }
+}
+
+/// The item's price, less the discount.
+#[derive(Debug)]
+pub struct LinePrice;
+
+impl Build for LinePrice {
+    type Config = NoConfig;
+    fn build(_: NoConfig) -> Result<Self, BuildError> {
+        Ok(Self)
+    }
+}
+
+impl Module for LinePrice {
+    type Io<'a> = LineIo<'a>;
+    async fn call(&self, _cx: &Ctx, mut io: LineIo<'_>) -> Result<(), NodeError> {
+        let item = io.item();
+        let cents = u64::from(item.quantity) * item.unit_cents * (100 - io.discount_percent()) / 100;
+        io.set_line_cents(cents);
+        Ok(())
+    }
+}
+
+forkline::interface! {
+    /// Adds up the lines, which `for_each` collected in item order.
+    pub struct SumIo {
+        read lines:           Vec<u64>,
+        engraved price_cents: u64,
+    }
+}
+
+/// The order's price.
+#[derive(Debug)]
+pub struct SumLines;
+
+impl Build for SumLines {
+    type Config = NoConfig;
+    fn build(_: NoConfig) -> Result<Self, BuildError> {
+        Ok(Self)
+    }
+}
+
+impl Module for SumLines {
+    type Io<'a> = SumIo<'a>;
+    async fn call(&self, _cx: &Ctx, mut io: SumIo<'_>) -> Result<(), NodeError> {
+        let total = io.lines().iter().sum();
+        io.set_price_cents(total);
+        Ok(())
+    }
+}
+// ANCHOR_END: calling
+
 // ANCHOR: encode
 forkline::interface! {
     /// The quote encoder reads the order and its price.
@@ -519,6 +609,9 @@ pub fn registry() -> Result<Registry, RegistryError> {
         .join::<Receipts>("Receipts")
         .module::<Subtotal>("Subtotal")
         .module::<PriceViaPlan>("PriceViaPlan")
+        .module::<Items>("Items")
+        .module::<LinePrice>("LinePrice")
+        .module::<SumLines>("SumLines")
         .encode::<QuoteEncoder>("QuoteEncoder")
         .encode::<PriceText>("PriceText")
         .terminal::<JsonError>("JsonError")

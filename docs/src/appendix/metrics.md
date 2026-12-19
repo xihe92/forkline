@@ -8,8 +8,8 @@ histograms in seconds.
 
 | Metric | Type | Labels | Meaning |
 | --- | --- | --- | --- |
-| `forkline_requests_total` | counter | `plan`, `outcome` | Requests by outcome: `ok`, `error`, `bad_request`, `deadline`, `shed` |
-| `forkline_request_duration_seconds` | histogram | `plan` | Request duration |
+| `forkline_requests_total` | counter | `plan`, `outcome` | Requests by outcome: `ok`, `error`, `bad_request`, `deadline`, `shed`; a called plan counts each run |
+| `forkline_request_duration_seconds` | histogram | `plan` | Request duration; for a called plan, each run's |
 | `forkline_node_duration_seconds` | histogram | `plan`, `node` | Node duration |
 | `forkline_node_in_flight` | gauge | `plan`, `node` | Requests inside the node now; the slow node in a chain holds the most |
 | `forkline_node_errors_total` | counter | `plan`, `node`, `kind` | Node failures by [error kind](error-kinds.md) |

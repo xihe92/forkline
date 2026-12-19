@@ -8,9 +8,10 @@ use std::sync::Arc;
 use bytes::Bytes;
 use forkline_core::node::BoxFuture;
 use forkline_core::{
-    Ctx, ErrorKind, FixedBitSet, NodeError, NodeImpl, NodeKind, PlanError, Reply, RequestMap, missing_engraving_error,
+    Ctx, ElementFailure, ErrorKind, FixedBitSet, NodeError, NodeImpl, NodeKind, PlanError, Reply, RequestMap, Value,
+    missing_engraving_error,
 };
-use forkline_plan::{NodeId, OnConflict};
+use forkline_plan::{CallNode, NodeId, OnConflict, OnError};
 use futures_util::FutureExt;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use tokio::time::Instant;
@@ -30,7 +31,9 @@ enum SegEnd {
     Arrive { join: NodeId, map: RequestMap },
     /// The encode node produced the reply.
     Reply(Reply),
-    /// A leaf (detached path end), or a branch that chose nothing.
+    /// A path reached a leaf: a detached path's end, or a called plan's.
+    Leaf { map: RequestMap },
+    /// A branch that chose nothing.
     Ended,
     /// The segment's cancellation token fired.
     Cancelled,
@@ -145,45 +148,60 @@ async fn segment(
         let started = std::time::Instant::now();
         // For async modules: when their last poll ended.
         let mut ended = None;
-        let step: Result<Step, NodeError> = match &node.imp {
-            NodeImpl::Decode(m) => {
-                // Only the decode node reads the raw body: release it once
-                // decoded, so a large request isn't held for the whole plan.
-                let body = body.take().unwrap_or_default();
-                guarded(&span, || m.dyn_decode(&cx, &body, &mut map, slots)).map(|()| Step::Next)
+        let step: Result<Step, NodeError> = if let Some(call) = &node.call {
+            let run = run_call(&plan, id, call, &cx, &cancel, &mut map, node.spawn);
+            let timed = tokio::time::timeout_at(cx.deadline(), run).instrument(span);
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => return SegEnd::Cancelled,
+                outcome = timed => match outcome {
+                    Err(_elapsed) => Err(NodeError::new(ErrorKind::Deadline, "deadline passed while the node was running")),
+                    Ok(result) => result.map(|()| Step::Next),
+                },
             }
-            NodeImpl::Module(m) => {
-                let inner = AssertUnwindSafe(m.dyn_call(&cx, &mut map, slots)).catch_unwind();
-                let call = Timed { inner, plan: &plan, node: id, next_start: Some(started) };
-                let timed = tokio::time::timeout_at(cx.deadline(), call).instrument(span);
-                tokio::select! {
-                    biased;
-                    () = cancel.cancelled() => return SegEnd::Cancelled,
-                    outcome = timed => match outcome {
-                        Err(_elapsed) => Err(NodeError::new(ErrorKind::Deadline, "deadline passed while the node was running")),
-                        Ok((result, end)) => {
-                            ended = Some(end);
-                            match result {
-                                Err(panic) => Err(NodeError::new(ErrorKind::Panic, panic_message(&*panic))),
-                                // A module that fails once the deadline has
-                                // passed was cut off by it (a service call
-                                // bounded by the same deadline can return just
-                                // before the timer above fires), so report it
-                                // as a deadline.
-                                Ok(Err(e)) if e.kind() != ErrorKind::Deadline && Instant::now() >= cx.deadline() => {
-                                    Err(NodeError::new(ErrorKind::Deadline, format!("deadline passed: {}", e.message())))
-                                }
-                                Ok(result) => result.map(|()| Step::Next),
-                            }
-                        }
-                    },
+        } else {
+            match &node.imp {
+                NodeImpl::Decode(m) => {
+                    // Only the decode node reads the raw body: release it once
+                    // decoded, so a large request isn't held for the whole plan.
+                    let body = body.take().unwrap_or_default();
+                    guarded(&span, || m.dyn_decode(&cx, &body, &mut map, slots)).map(|()| Step::Next)
                 }
-            }
-            NodeImpl::Branch(m) => guarded(&span, || m.dyn_choose(&cx, &mut map, slots)).map(|l| Step::Labels(vec![l])),
-            NodeImpl::MultiBranch(m) => guarded(&span, || m.dyn_choose(&cx, &mut map, slots)).map(Step::Labels),
-            NodeImpl::Encode(m) => guarded(&span, || m.dyn_encode(&cx, &mut map, slots)).map(Step::Reply),
-            NodeImpl::Join(_) | NodeImpl::Terminal(_) => {
-                return fail(ErrorKind::Internal, "join and terminal nodes are not run inside a path", map);
+                NodeImpl::Module(m) => {
+                    let inner = AssertUnwindSafe(m.dyn_call(&cx, &mut map, slots)).catch_unwind();
+                    let call = Timed { inner, plan: &plan, node: id, next_start: Some(started) };
+                    let timed = tokio::time::timeout_at(cx.deadline(), call).instrument(span);
+                    tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => return SegEnd::Cancelled,
+                        outcome = timed => match outcome {
+                            Err(_elapsed) => Err(NodeError::new(ErrorKind::Deadline, "deadline passed while the node was running")),
+                            Ok((result, end)) => {
+                                ended = Some(end);
+                                match result {
+                                    Err(panic) => Err(NodeError::new(ErrorKind::Panic, panic_message(&*panic))),
+                                    // A module that fails once the deadline has
+                                    // passed was cut off by it (a service call
+                                    // bounded by the same deadline can return just
+                                    // before the timer above fires), so report it
+                                    // as a deadline.
+                                    Ok(Err(e)) if e.kind() != ErrorKind::Deadline && Instant::now() >= cx.deadline() => {
+                                        Err(NodeError::new(ErrorKind::Deadline, format!("deadline passed: {}", e.message())))
+                                    }
+                                    Ok(result) => result.map(|()| Step::Next),
+                                }
+                            }
+                        },
+                    }
+                }
+                NodeImpl::Branch(m) => {
+                    guarded(&span, || m.dyn_choose(&cx, &mut map, slots)).map(|l| Step::Labels(vec![l]))
+                }
+                NodeImpl::MultiBranch(m) => guarded(&span, || m.dyn_choose(&cx, &mut map, slots)).map(Step::Labels),
+                NodeImpl::Encode(m) => guarded(&span, || m.dyn_encode(&cx, &mut map, slots)).map(Step::Reply),
+                NodeImpl::Join(_) | NodeImpl::Terminal(_) => {
+                    return fail(ErrorKind::Internal, "join and terminal nodes are not run inside a path", map);
+                }
             }
         };
         let took = ended.map_or_else(|| started.elapsed(), |end| end.saturating_duration_since(started));
@@ -210,7 +228,7 @@ async fn segment(
             }
             Ok(Step::Reply(reply)) => return SegEnd::Reply(reply),
             Ok(Step::Next) => match node.children.as_slice() {
-                [] => return SegEnd::Ended,
+                [] => return SegEnd::Leaf { map },
                 [only] => only.to,
                 many => return SegEnd::Diverge { node: id, map, children: many.iter().map(|e| e.to).collect() },
             },
@@ -286,6 +304,8 @@ struct Run {
     segments: HashMap<u64, SegInfo>,
     next_segment: u64,
     reply: Option<Reply>,
+    /// A called plan's map when a path reached its end.
+    end: Option<RequestMap>,
     replied: bool,
     /// Joins a failed detached path could reach: they never fire.
     stopped: FixedBitSet,
@@ -303,6 +323,7 @@ impl Run {
             segments: HashMap::new(),
             next_segment: 0,
             reply: None,
+            end: None,
             replied: false,
             // Allocated only if a detached path fails.
             stopped: FixedBitSet::new(),
@@ -577,7 +598,12 @@ impl Run {
                 self.replied = true;
                 self.reply = Some(reply);
             }
-            SegEnd::Ended | SegEnd::Cancelled => {}
+            // The plan checks let only one path reach a called plan's end.
+            SegEnd::Leaf { map } if self.plan.compiled.is_called() && !self.replied => {
+                self.replied = true;
+                self.end = Some(map);
+            }
+            SegEnd::Leaf { .. } | SegEnd::Ended | SegEnd::Cancelled => {}
             SegEnd::Failed { node, error, map } => self.failure(node, error, map)?,
         }
         self.fire_ready()
@@ -586,14 +612,18 @@ impl Run {
     /// True while some running path or waiting join can still reach the encode node.
     fn reply_possible(&self) -> bool {
         self.reply.is_some()
+            || self.end.is_some()
             || self.segments.values().any(|s| self.plan.leads_to_encode(s.start))
             || self.joins.iter().any(|(&j, s)| !s.fired && !s.arrivals.is_empty() && self.plan.leads_to_encode(j))
     }
 
-    async fn until_reply(&mut self) -> Result<Reply, Failure> {
+    async fn until_reply(&mut self) -> Result<Finished, Failure> {
         loop {
             if let Some(reply) = self.reply.take() {
-                return Ok(reply);
+                return Ok(Finished::Reply(reply));
+            }
+            if let Some(map) = self.end.take() {
+                return Ok(Finished::End(map));
             }
             if !self.reply_possible() {
                 // Paths stop early when the request is cancelled; that is a
@@ -603,6 +633,12 @@ impl Run {
                         kind: ErrorKind::Cancelled,
                         node: self.plan.compiled.name.clone(),
                         message: "the request was cancelled before a reply".into(),
+                    }
+                } else if self.plan.compiled.is_called() {
+                    PlanError {
+                        kind: ErrorKind::Internal,
+                        node: self.plan.compiled.name.clone(),
+                        message: "every path stopped before the plan's end (a multibranch chose no arm)".into(),
                     }
                 } else {
                     PlanError {
@@ -673,12 +709,20 @@ pub(crate) async fn run(
                 Err(failure) => Err(failure),
             };
             match outcome {
-                Ok(reply) => {
+                Ok(Finished::Reply(reply)) => {
                     if !run.running.is_empty() {
                         detached.spawn(run.drain().instrument(cx.span().clone()));
                     }
                     return Ok(reply);
                 }
+                Ok(Finished::End(_)) => (
+                    PlanError {
+                        kind: ErrorKind::Internal,
+                        node: plan.compiled.name.clone(),
+                        message: "a served plan ended without a reply".into(),
+                    },
+                    RequestMap::with_slots(plan.compiled.keys.len()),
+                ),
                 Err(failure) => failure,
             }
         }
@@ -694,8 +738,211 @@ pub(crate) async fn run(
     run_terminal(&plan, &cx, &mut map, error)
 }
 
+/// How a run finished: a served plan's reply, or a called plan's map at its end.
+enum Finished {
+    Reply(Reply),
+    End(RequestMap),
+}
+
+/// Run a called plan from `map`, which holds its inputs, to its end, and
+/// return the map there. `cx` is scoped to the called plan: its cancellation
+/// is the run's own, and is cancelled when the run ends, which stops any
+/// path still going.
+pub(crate) async fn run_called(plan: Arc<ExecPlan>, cx: Ctx, map: RequestMap) -> Result<RequestMap, PlanError> {
+    let root = plan.compiled.root;
+    let first = segment(plan.clone(), cx.clone(), cx.cancellation().clone(), root, map, None).await;
+    let result = match first {
+        SegEnd::Leaf { map } => Ok(map),
+        SegEnd::Failed { error, .. } => Err(error),
+        other => {
+            let mut run = Run::new(plan.clone(), cx.clone());
+            let outcome = match run.after(Vec::new(), other) {
+                Ok(()) => run.until_reply().await,
+                Err(failure) => Err(failure),
+            };
+            match outcome {
+                Ok(Finished::End(map)) => Ok(map),
+                Ok(Finished::Reply(_)) => Err(PlanError {
+                    kind: ErrorKind::Internal,
+                    node: plan.compiled.name.clone(),
+                    message: "a called plan replied".into(),
+                }),
+                Err((error, _)) => Err(error),
+            }
+        }
+    };
+    cx.cancellation().cancel();
+    let map = result?;
+    // The plan checks prove every output is there; check, as for engravings.
+    if let Some((key, _)) = plan.compiled.outputs.iter().find(|(_, slot)| !map.contains(*slot)) {
+        return Err(PlanError {
+            kind: ErrorKind::Internal,
+            node: plan.compiled.name.clone(),
+            message: format!("ended without its output `{key}`; the plan checks should have ruled this out"),
+        });
+    }
+    Ok(map)
+}
+
+/// One run of a called plan for a `call` or `for_each` node: its own
+/// context, deadline and span, counted under its own name.
+/// Boxed, so that a called plan's own `call` nodes can run plans in turn.
+fn run_once(
+    callee: Arc<ExecPlan>,
+    cx: Ctx,
+    cancel: CancellationToken,
+    map: RequestMap,
+) -> BoxFuture<'static, Result<RequestMap, PlanError>> {
+    Box::pin(run_once_inner(callee, cx, cancel, map))
+}
+
+async fn run_once_inner(
+    callee: Arc<ExecPlan>,
+    cx: Ctx,
+    cancel: CancellationToken,
+    map: RequestMap,
+) -> Result<RequestMap, PlanError> {
+    let started = std::time::Instant::now();
+    let deadline = (Instant::now() + callee.compiled.time_budget).min(cx.deadline());
+    let span = tracing::info_span!(parent: cx.span(), "call", plan = %callee.compiled.name);
+    let child = cx.scoped(callee.compiled.name.clone(), span.clone(), deadline, cancel.child_token());
+    let result = run_called(callee.clone(), child, map).instrument(span).await;
+    let outcome = match &result {
+        Ok(_) => crate::metrics_handles::Outcome::Ok,
+        Err(e) if e.kind == ErrorKind::Deadline => crate::metrics_handles::Outcome::Deadline,
+        Err(e) if e.kind == ErrorKind::BadRequest => crate::metrics_handles::Outcome::BadRequest,
+        Err(_) => crate::metrics_handles::Outcome::Error,
+    };
+    callee.metrics.record(outcome, started.elapsed());
+    result
+}
+
+/// The node's error for a failed run: the inner failure's kind, with the
+/// called plan and node named.
+fn call_failed(callee: &str, error: &PlanError, element: Option<usize>) -> NodeError {
+    let at = if *error.node == *callee { format!("`{callee}`") } else { format!("`{callee}` node `{}`", error.node) };
+    let message = match element {
+        Some(i) => format!("element {i}: {at}: {}", error.message),
+        None => format!("{at}: {}", error.message),
+    };
+    NodeError::new(error.kind, message)
+}
+
+/// Run a `call` or `for_each` node: pass its inputs into a fresh map of the
+/// called plan, run it, and write its outputs (for a `for_each`, collected
+/// per element, in input order) into `map`. Values move by pointer.
+async fn run_call(
+    plan: &ExecPlan,
+    id: NodeId,
+    call: &CallNode,
+    cx: &Ctx,
+    cancel: &CancellationToken,
+    map: &mut RequestMap,
+    spawn: bool,
+) -> Result<(), NodeError> {
+    let callee = plan
+        .callees
+        .get(id)
+        .cloned()
+        .flatten()
+        .ok_or_else(|| NodeError::internal(format!("plan `{}` is not in this snapshot", call.plan)))?;
+    let slots = callee.compiled.keys.len();
+    let fresh = |map: &RequestMap| {
+        let mut inner = RequestMap::with_slots(slots);
+        for &(to, from) in &call.inputs {
+            inner.set_raw(to, map.raw(from).cloned());
+        }
+        inner
+    };
+    let Some(each) = &call.each else {
+        let mut inner = fresh(map);
+        inner.clear_dirty();
+        let out =
+            run_once(callee, cx.clone(), cancel.clone(), inner).await.map_err(|e| call_failed(&call.plan, &e, None))?;
+        for output in &call.outputs {
+            map.set_raw(output.to, out.raw(output.from).cloned());
+        }
+        return Ok(());
+    };
+
+    let list = map.raw(each.list).ok_or_else(|| NodeError::internal("the list is missing"))?;
+    let elements =
+        (each.split.split)(list).ok_or_else(|| NodeError::internal("the list is not of the expected type"))?;
+    let count = elements.len();
+    // Per element, its run's outputs in `call.outputs` order, once it succeeded.
+    let mut results: Vec<Option<Vec<Option<Value>>>> = vec![None; count];
+    let mut failures = Vec::new();
+    let mut running: FuturesUnordered<BoxFuture<'static, (usize, Result<RequestMap, PlanError>)>> =
+        FuturesUnordered::new();
+    let mut pending = elements.into_iter().enumerate();
+    loop {
+        while running.len() < each.concurrency.max(1) {
+            let Some((index, element)) = pending.next() else { break };
+            let mut inner = fresh(map);
+            inner.set_raw(each.element, Some(element));
+            inner.clear_dirty();
+            let run = run_once(callee.clone(), cx.clone(), cancel.clone(), inner);
+            if spawn {
+                let handle = AbortOnDropHandle::new(tokio::spawn(run.instrument(cx.span().clone())));
+                let name = call.plan.clone();
+                running.push(Box::pin(async move {
+                    let result = handle.await.unwrap_or_else(|e| {
+                        Err(PlanError {
+                            kind: ErrorKind::Internal,
+                            node: name,
+                            message: format!("run task failed: {e}"),
+                        })
+                    });
+                    (index, result)
+                }));
+            } else {
+                running.push(Box::pin(async move { (index, run.await) }));
+            }
+        }
+        let Some((index, result)) = running.next().await else { break };
+        match result {
+            Ok(out) => {
+                if let Some(slot) = results.get_mut(index) {
+                    *slot = Some(call.outputs.iter().map(|o| out.raw(o.from).cloned()).collect());
+                }
+            }
+            // Dropping `running` cancels the runs still going.
+            Err(e) if each.on_error == OnError::Fail => return Err(call_failed(&call.plan, &e, Some(index))),
+            Err(e) => failures.push(ElementFailure {
+                index,
+                kind: e.kind,
+                message: call_failed(&call.plan, &e, None).message().to_owned(),
+            }),
+        }
+    }
+    failures.sort_by_key(|f| f.index);
+    for (k, output) in call.outputs.iter().enumerate() {
+        let collect = output.collect.ok_or_else(|| NodeError::internal("an output has no way to collect it"))?;
+        let mut values = Vec::with_capacity(count - failures.len());
+        for outs in results.iter_mut().flatten() {
+            let value =
+                outs.get_mut(k).and_then(Option::take).ok_or_else(|| NodeError::internal("an output is missing"))?;
+            values.push(value);
+        }
+        let list =
+            (collect.collect)(values).ok_or_else(|| NodeError::internal("an output is not of the expected type"))?;
+        map.set_raw(output.to, Some(list));
+    }
+    if let Some(slot) = each.failed {
+        map.set(slot, failures);
+    }
+    Ok(())
+}
+
 fn run_terminal(plan: &ExecPlan, cx: &Ctx, map: &mut RequestMap, error: PlanError) -> Result<Reply, EngineError> {
-    let Some(node) = plan.compiled.node(plan.compiled.terminal) else {
+    let Some(terminal_id) = plan.compiled.terminal else {
+        return Err(EngineError::TerminalFailed {
+            error,
+            terminal: Arc::from("?"),
+            message: "a called plan has no terminal".into(),
+        });
+    };
+    let Some(node) = plan.compiled.node(terminal_id) else {
         return Err(EngineError::TerminalFailed {
             error,
             terminal: Arc::from("?"),
@@ -710,7 +957,6 @@ fn run_terminal(plan: &ExecPlan, cx: &Ctx, map: &mut RequestMap, error: PlanErro
         });
     };
     let span = tracing::info_span!("node", node = %node.name, module = %node.module, kind = "terminal");
-    let terminal_id = plan.compiled.terminal;
     timed(plan, terminal_id, || guarded(&span, || terminal.dyn_respond(cx, map, &node.slots, &error))).map_err(|e| {
         EngineError::TerminalFailed { error, terminal: node.name.clone(), message: e.message().to_owned() }
     })

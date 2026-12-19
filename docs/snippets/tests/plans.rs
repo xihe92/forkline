@@ -73,6 +73,31 @@ async fn checkout_prices_through_the_subplan_on_the_pool() {
     assert_eq!(body["price_cents"], 700);
 }
 
+#[tokio::test]
+async fn cart_quote_prices_each_item_through_the_called_plans() {
+    let (status, body) = call("cart_quote", ORDER).await;
+    assert_eq!(status, Status::Ok);
+    assert_eq!(body["price_cents"], 700, "one item: no discount");
+    let three = ORDER.replace(
+        r#"[{"sku":"tea","quantity":2,"unit_cents":350}]"#,
+        r#"[{"sku":"tea","quantity":2,"unit_cents":350},{"sku":"cake","quantity":1,"unit_cents":400},{"sku":"jam","quantity":1,"unit_cents":300}]"#,
+    );
+    let (_, body) = call("cart_quote", &three).await;
+    assert_eq!(body["price_cents"], (700 + 400 + 300) * 9 / 10);
+}
+
+// ANCHOR: called
+#[tokio::test]
+async fn price_item_prices_one_item() {
+    use forkline_docs_snippets::Item;
+    use forkline_testkit::{inputs, run_called_plan};
+
+    let tea = Item { sku: "tea".into(), quantity: 2, unit_cents: 350 };
+    let out = run_called_plan(&engine(), "price_item", inputs! { item: tea, discount_percent: 10u64 }).await.unwrap();
+    assert_eq!(out.get::<u64>("line_cents"), Some(&630));
+}
+// ANCHOR_END: called
+
 #[test]
 fn the_kv_kind_builds_from_services_toml() {
     let services = forkline_services::ServicesFile::from_toml_str(

@@ -9,7 +9,7 @@ use std::fmt;
 use std::marker::PhantomData;
 
 use crate::error::{ErrorKind, NodeError};
-use crate::map::{RequestMap, Slot};
+use crate::map::{RequestMap, Slot, Value};
 
 /// The first key `contract` engraves ([`Access::engraves`]) that `map`
 /// doesn't hold, once the module has returned. `slots` are the node's slots, in contract order.
@@ -118,12 +118,76 @@ pub struct KeySpec {
     pub type_id: fn() -> TypeId,
     /// The value type's name, for error messages.
     pub type_name: fn() -> &'static str,
+    /// How to handle a `Vec` of the value type: what a `for_each` node needs
+    /// to split a list of it into elements and collect results into one.
+    pub list: fn() -> ListOps,
 }
 
 impl fmt::Debug for KeySpec {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} {}: {}", self.access, self.name, (self.type_name)())
     }
+}
+
+/// `Vec<T>` for one key type `T`, so the plan checks and the engine can
+/// match and handle lists of `T` without knowing `T`: a `for_each` node splits
+/// a `Vec<T>` into one value per run and collects each run's result into a
+/// `Vec`. Every contract key carries one ([`KeySpec::list`]).
+#[derive(Clone, Copy)]
+pub struct ListOps {
+    /// `TypeId` of `Vec<T>`.
+    pub type_id: fn() -> TypeId,
+    /// Name of `Vec<T>`, for messages.
+    pub type_name: fn() -> &'static str,
+    /// Each element of a map value holding a `Vec<T>`, as its own map value:
+    /// a clone of the element (a pointer copy when `T` is an `Arc`). `None`
+    /// when the value is not a `Vec<T>`.
+    pub split: fn(&Value) -> Option<Vec<Value>>,
+    /// Map values each holding a `T`, collected in order into one holding a
+    /// `Vec<T>`. A value no one else holds is moved, not cloned. `None` when
+    /// one of them is not a `T`.
+    pub collect: fn(Vec<Value>) -> Option<Value>,
+}
+
+impl fmt::Debug for ListOps {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str((self.type_name)())
+    }
+}
+
+/// The [`ListOps`] of `T`.
+pub fn list_ops<T: Clone + Send + Sync + 'static>() -> ListOps {
+    fn split<T: Clone + Send + Sync + 'static>(value: &Value) -> Option<Vec<Value>> {
+        let list = value.downcast_ref::<Vec<T>>()?;
+        Some(list.iter().map(|item| -> Value { std::sync::Arc::new(item.clone()) }).collect())
+    }
+    fn collect<T: Clone + Send + Sync + 'static>(values: Vec<Value>) -> Option<Value> {
+        let mut list: Vec<T> = Vec::with_capacity(values.len());
+        for value in values {
+            let item = value.downcast::<T>().ok()?;
+            list.push(std::sync::Arc::try_unwrap(item).unwrap_or_else(|shared| (*shared).clone()));
+        }
+        Some(std::sync::Arc::new(list))
+    }
+    ListOps {
+        type_id: TypeId::of::<Vec<T>>,
+        type_name: std::any::type_name::<Vec<T>>,
+        split: split::<T>,
+        collect: collect::<T>,
+    }
+}
+
+/// One element a `for_each` node with `on_error = "collect"` could not
+/// process: its position in the list, and how its run failed. The node
+/// engraves the list of them under its `failed` key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ElementFailure {
+    /// Position of the element in the input list, from 0.
+    pub index: usize,
+    /// How the run failed.
+    pub kind: ErrorKind,
+    /// The failure's message, naming the called plan's node.
+    pub message: String,
 }
 
 /// A typed view of the request map, bound to one node's slots.

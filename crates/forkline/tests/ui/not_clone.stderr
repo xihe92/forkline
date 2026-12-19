@@ -14,3 +14,20 @@ help: consider annotating `Handle` with `#[derive(Clone)]`
 1 + #[derive(Clone)]
 2 | struct Handle;
   |
+
+error[E0277]: the trait bound `Handle: Clone` is not satisfied
+ --> tests/ui/not_clone.rs:3:34
+  |
+3 |     pub struct Io { read handle: Handle }
+  |                                  ^^^^^^ the trait `Clone` is not implemented for `Handle`
+  |
+note: required by a bound in `list_ops`
+ --> $WORKSPACE/crates/forkline-core/src/contract.rs
+  |
+  | pub fn list_ops<T: Clone + Send + Sync + 'static>() -> ListOps {
+  |                    ^^^^^ required by this bound in `list_ops`
+help: consider annotating `Handle` with `#[derive(Clone)]`
+  |
+1 + #[derive(Clone)]
+2 | struct Handle;
+  |

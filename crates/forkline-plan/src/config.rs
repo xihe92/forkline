@@ -20,6 +20,22 @@
 //! standard = { module = "Shipping", config = { service = "shipping", speed = "standard" } }
 //! eta      = { module = "Eta", rename = { days = "transit_days" } }
 //! ```
+//!
+//! A plan with no `terminal` is a *called* plan: it starts with its
+//! `inputs` in the map, hands its `outputs` back, and runs only from another
+//! plan's `call` or `for_each` node.
+//!
+//! ```toml
+//! [plans.price_item]
+//! inputs  = ["item", "tier"]
+//! outputs = ["line"]
+//! root = "stock"
+//! links = ["stock -> priced : stock", "stock -> backorder : backorder"]
+//!
+//! [plans.price_cart.nodes]
+//! each = { for_each = "items", as = "item", plan = "price_item",
+//!          inputs = { tier = "tier" }, outputs = { line = "lines" }, concurrency = 8 }
+//! ```
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -96,13 +112,29 @@ fn default_choice_cases() -> usize {
 }
 
 /// One plan.
+///
+/// A plan with a `terminal` is *served*: a listener runs it for a request,
+/// from its decode node to its encode node. A plan without one is *called*:
+/// a `call` or `for_each` node runs it with its `inputs` already in the map,
+/// and it hands its `outputs` back.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlanConfig {
-    /// The decode node every request starts at.
+    /// The node every run starts at: the decode node of a served plan, any
+    /// node of a called plan.
     pub root: String,
-    /// The node that answers when the plan fails.
-    pub terminal: String,
+    /// The node that answers when a served plan fails. A called plan has
+    /// none: its failure fails the node that called it.
+    #[serde(default)]
+    pub terminal: Option<String>,
+    /// A called plan's keys that are in the map before its first node runs,
+    /// set by the caller.
+    #[serde(default)]
+    pub inputs: Vec<String>,
+    /// A called plan's keys handed back to the caller when it ends. Each
+    /// must be engraved on every path to the end.
+    #[serde(default)]
+    pub outputs: Vec<String>,
     /// Time budget per request, in milliseconds.
     #[serde(default = "default_time_budget_ms")]
     pub time_budget_ms: u64,
@@ -122,21 +154,102 @@ pub struct PlanConfig {
     pub nodes: BTreeMap<String, NodeConfig>,
 }
 
-/// One node of a plan.
-#[derive(Clone, Debug, Deserialize)]
+impl PlanConfig {
+    /// True for a called plan: one without a terminal.
+    pub fn is_called(&self) -> bool {
+        self.terminal.is_none()
+    }
+
+    /// The plans this plan's `call` and `for_each` nodes run, by node.
+    pub fn calls(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.nodes.iter().filter_map(|(node, cfg)| cfg.called_plan().map(|plan| (node.as_str(), plan)))
+    }
+}
+
+/// What a `for_each` node does when a run fails.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OnError {
+    /// Fail the node, and cancel the runs still going.
+    #[default]
+    Fail,
+    /// Leave the element out of the outputs and list it under `failed`.
+    Collect,
+}
+
+/// One node of a plan: a module, or a `call` or `for_each` node that runs a
+/// called plan. Exactly one of `module`, `call` and `for_each` is set.
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NodeConfig {
     /// Registered module name.
-    pub module: String,
-    /// Contract key renames, local name to plan key name.
+    #[serde(default)]
+    pub module: Option<String>,
+    /// A called plan to run once, with values from this plan's map.
+    #[serde(default)]
+    pub call: Option<String>,
+    /// A list key of this plan: run `plan` once per element.
+    #[serde(default)]
+    pub for_each: Option<String>,
+    /// `for_each`: the called plan to run per element.
+    #[serde(default)]
+    pub plan: Option<String>,
+    /// `for_each`: the called plan's input that receives each element.
+    #[serde(default, rename = "as")]
+    pub as_key: Option<String>,
+    /// `call` and `for_each`: the called plan's inputs, each from a key of
+    /// this plan (`called = "caller"`). A `for_each` passes the same value to
+    /// every run.
+    #[serde(default)]
+    pub inputs: BTreeMap<String, String>,
+    /// `call` and `for_each`: the called plan's outputs, each into a key of
+    /// this plan (`called = "caller"`). A `for_each` collects every run's
+    /// value into a list, in input order.
+    #[serde(default)]
+    pub outputs: BTreeMap<String, String>,
+    /// `for_each`: how many runs may go at once (default 1).
+    #[serde(default)]
+    pub concurrency: Option<usize>,
+    /// `for_each`: what a failed run does (default `fail`).
+    #[serde(default)]
+    pub on_error: Option<OnError>,
+    /// `for_each` with `on_error = "collect"`: the key that lists the
+    /// elements whose runs failed.
+    #[serde(default)]
+    pub failed: Option<String>,
+    /// Module contract key renames, local name to plan key name.
     #[serde(default)]
     pub rename: BTreeMap<String, String>,
     /// The module's own config table.
     #[serde(default)]
     pub config: Option<toml::Value>,
-    /// Run this fork's paths on separate tasks (for CPU-heavy branches).
+    /// Run this fork's paths, or this `for_each` node's runs, on separate
+    /// tasks (for CPU-heavy work).
     #[serde(default)]
     pub spawn: bool,
+}
+
+impl NodeConfig {
+    /// A module node.
+    pub fn module(name: impl Into<String>) -> Self {
+        Self { module: Some(name.into()), ..Self::default() }
+    }
+
+    /// The called plan a `call` or `for_each` node runs.
+    pub fn called_plan(&self) -> Option<&str> {
+        self.call.as_deref().or(self.for_each.as_ref().and(self.plan.as_deref()))
+    }
+
+    /// What the node runs, for messages and drawings: the module's name,
+    /// `call <plan>` or `for_each <plan>`.
+    pub fn label(&self) -> String {
+        match (&self.module, &self.call, &self.plan) {
+            (Some(module), _, _) => module.clone(),
+            (None, Some(plan), _) => format!("call {plan}"),
+            (None, None, Some(plan)) => format!("for_each {plan}"),
+            _ => String::from("?"),
+        }
+    }
 }
 
 /// A parsed link.
@@ -211,7 +324,40 @@ mod tests {
         assert_eq!(plan.time_budget_ms, 80);
         assert_eq!(plan.on_conflict, OnConflict::Drop);
         assert_eq!(plan.nodes["eta"].rename["days"], "transit_days");
+        assert!(!plan.is_called());
         assert!(plan.nodes["price"].config.is_some());
+    }
+
+    #[test]
+    fn called_plans_and_call_nodes_parse() {
+        let text = r#"
+            [plans.price_item]
+            inputs  = ["item", "tier"]
+            outputs = ["line"]
+            root = "stock"
+            [plans.price_item.nodes]
+            stock = { module = "Stock" }
+
+            [plans.cart]
+            root = "decode"
+            terminal = "error"
+            [plans.cart.nodes]
+            each = { for_each = "items", as = "item", plan = "price_item", inputs = { tier = "tier" },
+                     outputs = { line = "lines" }, concurrency = 8, on_error = "collect", failed = "bad" }
+            price = { call = "price_item", inputs = { item = "item", tier = "tier" }, outputs = { line = "line" } }
+        "#;
+        let file = PlansFile::from_toml_str(text).unwrap();
+        let called = &file.plans["price_item"];
+        assert!(called.is_called());
+        assert_eq!(called.inputs, ["item", "tier"]);
+        let cart = &file.plans["cart"];
+        let each = &cart.nodes["each"];
+        assert_eq!(each.as_key.as_deref(), Some("item"));
+        assert_eq!(each.on_error, Some(OnError::Collect));
+        assert_eq!(each.label(), "for_each price_item");
+        assert_eq!(cart.nodes["price"].label(), "call price_item");
+        let calls: Vec<_> = cart.calls().collect();
+        assert_eq!(calls, [("each", "price_item"), ("price", "price_item")]);
     }
 
     #[test]

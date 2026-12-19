@@ -196,6 +196,7 @@ fn expand(def: InterfaceDef) -> syn::Result<TokenStream2> {
                 access: #access_tok,
                 type_id: #rt::type_id_of::<#ty>,
                 type_name: #rt::type_name_of::<#ty>,
+                list: #rt::list_ops_of::<#ty>,
             }
         });
         asserts.push(quote! { #rt::assert_map_value::<#ty>(); });

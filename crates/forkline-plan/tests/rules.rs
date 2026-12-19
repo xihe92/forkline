@@ -17,6 +17,13 @@
 //!
 //! A second test draws larger plans, with joins fed by three links.
 //!
+//! Called plans: in every generated plan, some steps that engrave or read
+//! one key are swapped for `call` nodes into one-node called plans that do
+//! the same (a plan whose output is the key, or whose input is). A call node
+//! counts as reading what it passes and engraving what it receives, so the
+//! checks' verdict must be the same, message for message, as for the plan
+//! with each called plan inlined: the original.
+//!
 //! Switches for tuning the generator: `RULES_CASES` (default 20,000),
 //! `RULES_WIDE_CASES` for the larger plans (default 2,000),
 //! `RULES_WHY` prints why generated plans were rejected, `RULES_SHOW_STRICT`
@@ -357,6 +364,22 @@ impl Graph {
     }
 
     fn text(&self) -> String {
+        self.text_with_calls(&BTreeSet::new())
+    }
+
+    /// The steps `text_with_calls` may swap for a call: those that engrave
+    /// or read one key. Which ones it does depends on the graph.
+    fn callable(&self) -> BTreeSet<usize> {
+        let salt = self.kinds.len() + self.parents.iter().map(Vec::len).sum::<usize>();
+        (0..self.kinds.len())
+            .filter(|&i| matches!(self.kinds[i], Kind::Step("E0" | "E1" | "R0" | "R1")))
+            .filter(|&i| (i + salt).is_multiple_of(2))
+            .collect()
+    }
+
+    /// The plan, with the nodes in `calls` running a one-node called plan
+    /// `c<module>` instead of their module, plus those called plans.
+    fn text_with_calls(&self, calls: &BTreeSet<usize>) -> String {
         let mut links = Vec::new();
         for (c, ps) in self.parents.iter().enumerate() {
             for &p in ps {
@@ -370,15 +393,37 @@ impl Graph {
                 links.push(format!("\"n{p} -> n{c}{label}\""));
             }
         }
-        let mut nodes: Vec<String> =
-            self.kinds.iter().enumerate().map(|(i, k)| format!("n{i} = {{ module = \"{}\" }}", k.module())).collect();
+        let mut nodes: Vec<String> = self
+            .kinds
+            .iter()
+            .enumerate()
+            .map(|(i, k)| match (calls.contains(&i), k.module()) {
+                (true, m @ ("E0" | "E1")) => {
+                    format!("n{i} = {{ call = \"c{m}\", outputs = {{ k{0} = \"k{0}\" }} }}", &m[1..])
+                }
+                (true, m @ ("R0" | "R1")) => {
+                    format!("n{i} = {{ call = \"c{m}\", inputs = {{ k{0} = \"k{0}\" }} }}", &m[1..])
+                }
+                (_, m) => format!("n{i} = {{ module = \"{m}\" }}"),
+            })
+            .collect();
         nodes.push("err = { module = \"T\" }".into());
-        format!(
+        let mut text = format!(
             "[plans.p]\nroot = \"n0\"\nterminal = \"err\"\non_conflict = \"{}\"\nlinks = [{}]\n[plans.p.nodes]\n{}\n",
             if self.drop { "drop" } else { "error" },
             links.join(", "),
             nodes.join("\n")
-        )
+        );
+        if !calls.is_empty() {
+            for (m, key, list) in
+                [("E0", "k0", "outputs"), ("E1", "k1", "outputs"), ("R0", "k0", "inputs"), ("R1", "k1", "inputs")]
+            {
+                text.push_str(&format!(
+                    "[plans.c{m}]\n{list} = [\"{key}\"]\nroot = \"n\"\n[plans.c{m}.nodes]\nn = {{ module = \"{m}\" }}\n"
+                ));
+            }
+        }
+        text
     }
 
     /// Immediate dominators, for this DAG whose nodes come in topological order.
@@ -751,15 +796,30 @@ proptest! {
     }
 }
 
-/// Compares the checks' verdict on `g` with what every run of it does.
+/// The checks' messages for a plans file, sorted.
+fn verdict(text: &str) -> Vec<String> {
+    let file = PlansFile::from_toml_str(text).unwrap();
+    let mut errors: Vec<String> = match compile_all(&file, &registry()) {
+        Ok(_) => Vec::new(),
+        Err(d) => d.0.iter().map(ToString::to_string).collect(),
+    };
+    errors.sort();
+    errors
+}
+
+/// Compares the checks' verdict on `g` with what every run of it does, and
+/// with the same plan calling plans instead of some steps.
 fn check(g: &Graph) -> Result<(), TestCaseError> {
     {
         let text = g.text();
-        let file = PlansFile::from_toml_str(&text).unwrap();
-        let errors: Vec<String> = match compile_all(&file, &registry()) {
-            Ok(_) => Vec::new(),
-            Err(d) => d.0.iter().map(ToString::to_string).collect(),
-        };
+        let errors = verdict(&text);
+        let calls = g.callable();
+        if !calls.is_empty() {
+            let with_calls = g.text_with_calls(&calls);
+            // A call node is labelled `call cE0` where the step said `E0`.
+            let same: Vec<String> = verdict(&with_calls).iter().map(|m| m.replace("`call c", "`")).collect();
+            prop_assert_eq!(&same, &errors, "a plan calling plans vs the same plan inlined\n{}", with_calls);
+        }
         let idom = g.idom();
         let outcomes: Vec<Outcome> =
             choices(g).iter().map(|c| simulate(g, c, &idom)).filter(|o| !o.impossible).collect();

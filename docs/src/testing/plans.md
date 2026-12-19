@@ -52,6 +52,14 @@ process:
 `engine.call(plan, request)` runs one request through the full engine: branch,
 joins, merge rules, deadlines and the terminal, and returns the reply.
 
+A called plan has no decode or encode node to take a body or give a reply.
+Run it with `forkline_testkit::run_called_plan`, from typed inputs, and read
+its outputs by key (see [Calling plans](../core/calling-plans.md#testing-a-called-plan)):
+
+```rust
+{{#include ../../snippets/tests/plans.rs:called}}
+```
+
 ## See also
 
 - [Testing modules](modules.md).

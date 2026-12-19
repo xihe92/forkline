@@ -364,3 +364,41 @@ merge  = { module = "Merge" }
 total  = { module = "ReadPrice" }
 encode = { module = "Answer" }
 error  = { module = "Fail" }
+
+# Called plans -------------------------------------------------------------
+
+# A called plan's inputs are there from the start, so a node may read them.
+[plans.called_reads_input]
+inputs = ["price"]
+root = "check"
+[plans.called_reads_input.nodes]
+check = { module = "ReadPrice" }
+
+# The caller set the inputs: nothing in the plan may change them.
+[plans.called_writes_input]
+inputs = ["price"]
+root = "round"
+links = ["round -> check"]
+[plans.called_writes_input.nodes]
+round = { module = "DraftPrice" }
+check = { module = "ReadPrice" }
+
+# Each output must be engraved on every path to the end.
+[plans.called_output_missing]
+outputs = ["price"]
+root = "route"
+links = ["route -> standard : standard", "route -> express : express"]
+[plans.called_output_missing.nodes]
+route    = { module = "Pick" }
+standard = { module = "WritePrice" }
+express  = { module = "Step" }
+
+# A called plan ends once: paths that run together must meet first.
+[plans.called_two_ends]
+outputs = ["price"]
+root = "start"
+links = ["start -> price", "start -> audit"]
+[plans.called_two_ends.nodes]
+start = { module = "Step" }
+price = { module = "WritePrice" }
+audit = { module = "Step" }

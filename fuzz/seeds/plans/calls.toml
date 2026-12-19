@@ -1,0 +1,16 @@
+[plans.scale]
+inputs = ["a"]
+outputs = ["b"]
+root = "m"
+[plans.scale.nodes]
+m = { module = "M1", config = { factor = 2 } }
+
+[plans.p]
+root = "decode"
+terminal = "error"
+links = ["decode -> s", "s -> encode"]
+[plans.p.nodes]
+decode = { module = "Dec" }
+s      = { call = "scale", inputs = { a = "a" }, outputs = { b = "b" } }
+encode = { module = "Enc" }
+error  = { module = "Term" }

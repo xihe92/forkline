@@ -255,6 +255,61 @@ the plan's `choice_cases` combinations of choices (1,024 by default) and
 rejects the read past that. A write that looks able to meet an engraving is
 tried the same way before it is rejected.
 
+## Called plans
+
+A called plan (see [Calling plans](calling-plans.md)) starts with its
+`inputs` in the map and ends by handing its `outputs` back. The same checks
+apply, with three more: the inputs count as there before the root runs,
+nothing may change them, and the plan's end is checked like a node that
+every leaf links to and that reads every output.
+
+### Inputs are there from the start
+
+![The called_reads_input plan: one node, check, which reads price](../images/checks/called_reads_input.svg)
+
+```text
+{{#include ../../snippets/checks/called_reads_input.txt}}
+```
+
+`price` is an input, so `check` may read it although nothing in the plan
+writes it.
+
+### Nothing may change an input
+
+![The called_writes_input plan: round writes price tentatively, then check reads it](../images/checks/called_writes_input.svg)
+
+```text
+{{#include ../../snippets/checks/called_writes_input.txt}}
+```
+
+The caller passed `price` and keeps its own copy of the value; a plan that
+changed it would hand back something the caller never sees. Engrave a new
+key, and make it an output.
+
+### Each output on every path to the end
+
+![The called_output_missing plan: route picks standard, which engraves price, or express, which doesn't](../images/checks/called_output_missing.svg)
+
+```text
+{{#include ../../snippets/checks/called_output_missing.txt}}
+```
+
+The end works like a node reading `price`: whichever arm `route` picks must
+engrave it.
+
+### One end per call
+
+![The called_two_ends plan: start forks into price, which engraves price, and audit; both are leaves](../images/checks/called_two_ends.svg)
+
+```text
+{{#include ../../snippets/checks/called_two_ends.txt}}
+```
+
+Both paths of the fork run, and each ends the plan. A called plan ends once,
+with one map, so the paths must meet at a join first, the same rule as for
+two paths reaching an ordinary node. The second message follows from it:
+the path through `audit` doesn't bring `price`.
+
 ## Warnings
 
 A warning doesn't reject the plan. It is logged when the plan loads and
@@ -279,3 +334,4 @@ branch module instead: the terminal node then answers it.
   these checks follow.
 - [Branching and forking](branching.md): forks, branches, multibranches and
   joins.
+- [Calling plans](calling-plans.md): called plans, `call` and `for_each`.

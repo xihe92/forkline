@@ -16,7 +16,7 @@
 - [Modules](core/modules.md)
 - [The request map](core/request-map.md)
 - [Branching and forking](core/branching.md)
-- [Subplans](core/subplans.md)
+- [Calling plans](core/calling-plans.md)
 - [Errors and deadlines](core/errors.md)
 - [Blocking work and thread pools](core/blocking.md)
 

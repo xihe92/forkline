@@ -19,14 +19,19 @@ pub struct PlanGraph {
     pub parents: Vec<Vec<usize>>,
     /// Index of the root node.
     pub root: usize,
-    /// Index of the terminal node.
-    pub terminal: usize,
+    /// Index of the terminal node; `None` for a called plan.
+    pub terminal: Option<usize>,
 }
 
 impl PlanGraph {
     /// Index of a node by name.
     pub fn index_of(&self, name: &str) -> Option<usize> {
         self.names.binary_search_by(|n| n.as_str().cmp(name)).ok()
+    }
+
+    /// True when `node` is the terminal.
+    pub fn is_terminal(&self, node: usize) -> bool {
+        self.terminal == Some(node)
     }
 
     /// True when the node has two or more children and is not a branch.
@@ -46,21 +51,33 @@ pub fn check_structure(name: &str, plan: &PlanConfig) -> (Option<PlanGraph>, Vec
     if plan.time_budget_ms == 0 {
         diags.push(Diagnostic::plan(name, "time_budget_ms must be greater than 0"));
     }
+    check_keys(name, plan, &mut diags);
+    for (node, cfg) in &plan.nodes {
+        check_node(name, node, cfg, &mut diags);
+    }
 
     let names: Vec<String> = plan.nodes.keys().cloned().collect();
     let index: BTreeMap<&str, usize> = names.iter().enumerate().map(|(i, n)| (n.as_str(), i)).collect();
 
     let root = index.get(plan.root.as_str()).copied();
-    let terminal = index.get(plan.terminal.as_str()).copied();
     if root.is_none() {
         diags.push(Diagnostic::plan(name, format!("root `{}` is not a node of this plan", plan.root)));
     }
-    if terminal.is_none() {
-        diags.push(Diagnostic::plan(name, format!("terminal `{}` is not a node of this plan", plan.terminal)));
-    }
-    if plan.root == plan.terminal {
-        diags.push(Diagnostic::plan(name, "root and terminal must be different nodes"));
-    }
+    let mut terminal_ok = true;
+    let terminal = match &plan.terminal {
+        Some(t) => {
+            let found = index.get(t.as_str()).copied();
+            if found.is_none() {
+                diags.push(Diagnostic::plan(name, format!("terminal `{t}` is not a node of this plan")));
+                terminal_ok = false;
+            }
+            if plan.root == *t {
+                diags.push(Diagnostic::plan(name, "root and terminal must be different nodes"));
+            }
+            found
+        }
+        None => None,
+    };
 
     let mut children: Vec<Vec<(usize, Option<String>)>> = vec![Vec::new(); names.len()];
     let mut parents: Vec<Vec<usize>> = vec![Vec::new(); names.len()];
@@ -97,15 +114,17 @@ pub fn check_structure(name: &str, plan: &PlanConfig) -> (Option<PlanGraph>, Vec
         parents[to].push(from);
     }
 
-    let (Some(root), Some(terminal)) = (root, terminal) else {
+    let Some(root) = root else {
         return (None, diags);
     };
-    if !links_ok {
+    if !links_ok || !terminal_ok {
         return (None, diags);
     }
 
     // The terminal is reached only on failure, never through a link.
-    if !children[terminal].is_empty() || !parents[terminal].is_empty() {
+    if let Some(terminal) = terminal
+        && (!children[terminal].is_empty() || !parents[terminal].is_empty())
+    {
         diags.push(Diagnostic::node(name, &names[terminal], "the terminal node cannot have links"));
     }
     if !parents[root].is_empty() {
@@ -157,12 +176,119 @@ pub fn check_structure(name: &str, plan: &PlanConfig) -> (Option<PlanGraph>, Vec
         }
     }
     for (i, r) in reached.iter().enumerate() {
-        if !r && i != terminal {
+        if !r && Some(i) != terminal {
             diags.push(Diagnostic::node(name, &names[i], "is not reachable from the root"));
         }
     }
 
     (Some(PlanGraph { names, children, parents, root, terminal }), diags)
+}
+
+/// A called plan's `inputs` and `outputs` are valid key names, each listed
+/// once; a served plan has neither.
+fn check_keys(name: &str, plan: &PlanConfig, diags: &mut Vec<Diagnostic>) {
+    if !plan.is_called() {
+        if !plan.inputs.is_empty() || !plan.outputs.is_empty() {
+            diags.push(Diagnostic::plan(
+                name,
+                "a served plan (one with a terminal) has no `inputs` or `outputs`: its request body goes to its \
+                 decode node; drop the terminal to make it a called plan",
+            ));
+        }
+        return;
+    }
+    for (what, keys) in [("input", &plan.inputs), ("output", &plan.outputs)] {
+        let mut seen = BTreeSet::new();
+        for key in keys {
+            if !is_key(key) {
+                diags.push(Diagnostic::plan(name, format!("{what} `{key}` is not a valid key name")));
+            } else if !seen.insert(key) {
+                diags.push(Diagnostic::plan(name, format!("{what} `{key}` is listed twice")));
+            }
+        }
+    }
+}
+
+fn is_key(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// A node is exactly one of a module, a `call` or a `for_each`, with only
+/// the settings that kind takes.
+fn check_node(plan: &str, node: &str, cfg: &crate::config::NodeConfig, diags: &mut Vec<Diagnostic>) {
+    let set = [cfg.module.is_some(), cfg.call.is_some(), cfg.for_each.is_some()].iter().filter(|&&b| b).count();
+    if set != 1 {
+        diags.push(Diagnostic::node(plan, node, "set exactly one of `module`, `call` and `for_each`"));
+        return;
+    }
+    let mut not_for = |setting: &str, is_set: bool, kind: &str| {
+        if is_set {
+            diags.push(Diagnostic::node(plan, node, format!("`{setting}` does not apply to a {kind} node")));
+        }
+    };
+    if cfg.module.is_some() {
+        for (setting, is_set) in [
+            ("inputs", !cfg.inputs.is_empty()),
+            ("outputs", !cfg.outputs.is_empty()),
+            ("plan", cfg.plan.is_some()),
+            ("as", cfg.as_key.is_some()),
+            ("concurrency", cfg.concurrency.is_some()),
+            ("on_error", cfg.on_error.is_some()),
+            ("failed", cfg.failed.is_some()),
+        ] {
+            not_for(setting, is_set, "module");
+        }
+        return;
+    }
+    let kind = if cfg.call.is_some() { "call" } else { "for_each" };
+    not_for("rename", !cfg.rename.is_empty(), kind);
+    not_for("config", cfg.config.is_some(), kind);
+    if cfg.call.is_some() {
+        for (setting, is_set) in [
+            ("plan", cfg.plan.is_some()),
+            ("as", cfg.as_key.is_some()),
+            ("concurrency", cfg.concurrency.is_some()),
+            ("on_error", cfg.on_error.is_some()),
+            ("failed", cfg.failed.is_some()),
+        ] {
+            not_for(setting, is_set, "call");
+        }
+        return;
+    }
+    if cfg.plan.is_none() {
+        diags.push(Diagnostic::node(plan, node, "a `for_each` node needs `plan`, the called plan to run per element"));
+    }
+    if cfg.as_key.is_none() {
+        diags.push(Diagnostic::node(
+            plan,
+            node,
+            "a `for_each` node needs `as`, the called plan's input that receives each element",
+        ));
+    }
+    if cfg.concurrency == Some(0) {
+        diags.push(Diagnostic::node(plan, node, "`concurrency` must be at least 1"));
+    }
+    let collect = cfg.on_error == Some(crate::config::OnError::Collect);
+    match (collect, &cfg.failed) {
+        (true, None) => diags.push(Diagnostic::node(
+            plan,
+            node,
+            "`on_error = \"collect\"` needs `failed`, the key that lists the elements whose runs failed",
+        )),
+        (false, Some(_)) => {
+            diags.push(Diagnostic::node(plan, node, "`failed` applies only with `on_error = \"collect\"`"));
+        }
+        _ => {}
+    }
+    if let Some(as_key) = &cfg.as_key
+        && cfg.inputs.contains_key(as_key)
+    {
+        diags.push(Diagnostic::node(
+            plan,
+            node,
+            format!("`{as_key}` is `as`, so each element goes there; it can't be in `inputs` too"),
+        ));
+    }
 }
 
 #[cfg(test)]
@@ -186,6 +312,39 @@ mod tests {
 
     fn plan(links: &str) -> String {
         format!("[plans.p]\nroot = \"a\"\nterminal = \"e\"\nlinks = [{links}]\n{NODES}")
+    }
+
+    #[test]
+    fn served_plans_have_no_inputs_and_called_plans_list_keys_once() {
+        let text = plan(r#""a -> b", "b -> c""#).replace("links =", "inputs = [\"x\"]\nlinks =");
+        assert!(check(&text).iter().any(|m| m.contains("a served plan")), "{:?}", check(&text));
+        let text = "[plans.p]\nroot = \"a\"\ninputs = [\"x\", \"x\"]\noutputs = [\"y z\"]\n\
+                    [plans.p.nodes]\na = { module = \"A\" }\n";
+        let d = check(text);
+        assert!(d.iter().any(|m| m.contains("input `x` is listed twice")), "{d:?}");
+        assert!(d.iter().any(|m| m.contains("output `y z` is not a valid key name")), "{d:?}");
+    }
+
+    #[test]
+    fn a_node_is_one_kind_with_only_its_settings() {
+        let text = "[plans.p]\nroot = \"a\"\n[plans.p.nodes]\n\
+                    a = { module = \"A\", call = \"q\" }\n\
+                    b = { module = \"B\", plan = \"q\" }\n\
+                    c = { call = \"q\", rename = { x = \"y\" }, concurrency = 2 }\n\
+                    d = { for_each = \"xs\", on_error = \"collect\" }\n\
+                    e = { for_each = \"xs\", plan = \"q\", as = \"x\", inputs = { x = \"x\" }, failed = \"f\", concurrency = 0 }\n";
+        let d = check(text);
+        let has = |node: &str, text: &str| d.iter().any(|m| m.contains(&format!("node `{node}`")) && m.contains(text));
+        assert!(has("a", "set exactly one of"), "{d:?}");
+        assert!(has("b", "`plan` does not apply to a module node"), "{d:?}");
+        assert!(has("c", "`rename` does not apply to a call node"), "{d:?}");
+        assert!(has("c", "`concurrency` does not apply to a call node"), "{d:?}");
+        assert!(has("d", "needs `plan`"), "{d:?}");
+        assert!(has("d", "needs `as`"), "{d:?}");
+        assert!(has("d", "needs `failed`"), "{d:?}");
+        assert!(has("e", "can't be in `inputs` too"), "{d:?}");
+        assert!(has("e", "`failed` applies only with"), "{d:?}");
+        assert!(has("e", "`concurrency` must be at least 1"), "{d:?}");
     }
 
     #[test]

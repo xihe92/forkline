@@ -68,6 +68,12 @@ All three are checked on every plan, under both `on_conflict` settings, and
 the test fails on any plan rejected needlessly. A second generator draws
 larger plans, of up to 16 nodes, with joins fed by three links.
 
+Each plan is checked a second time with some of its steps that engrave or
+read one key swapped for `call` nodes into one-node called plans that do the
+same. A call counts as reading what it passes and engraving what it
+receives, so the verdict must be the same, message for message, as for the
+plan with each called plan inlined in its place: the original.
+
 `crates/forkline-plan/tests/compile.rs` also has a named test for each rule
 and for each mistake the property test found, so the rules are pinned down
 whatever the generator happens to draw.

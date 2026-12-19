@@ -132,6 +132,10 @@ Data rules:
 - the terminal reads keys only as an `Option`: it can run after a failure
   anywhere, so no key is sure to be there.
 
+A plan without a `terminal` is a called plan, run only by `call` and
+`for_each` nodes; [Calling plans](calling-plans.md#what-is-checked-when-the-plans-load)
+lists what is checked on top for it and for the nodes that call it.
+
   These rules look at each node once, so where two links lack a key because
   of the same branch choice, they can't tell that the key always arrives. A
   read they reject is tried again with each combination of the branch and

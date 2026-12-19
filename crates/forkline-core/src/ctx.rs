@@ -206,18 +206,26 @@ impl Ctx {
         let budget = runner.time_budget(plan).ok_or_else(|| NodeError::internal(format!("unknown plan `{plan}`")))?;
         let deadline = (Instant::now() + budget).min(self.inner.deadline);
         let span = tracing::info_span!(parent: &self.inner.span, "subplan", plan = %plan);
-        let child = Ctx::from_parts(CtxParts {
+        let child = self.scoped(Arc::from(plan), span, deadline, self.inner.cancel.child_token());
+        runner.run_plan(child, plan, body.into()).await
+    }
+
+    /// The context for running another plan inside this request: the same
+    /// request id, environment, services and subplan runner, one level
+    /// deeper, with its own plan name, span, deadline and cancellation.
+    /// The engine uses it for subplans and for `call` and `for_each` nodes.
+    pub fn scoped(&self, plan: Arc<str>, span: tracing::Span, deadline: Instant, cancel: CancellationToken) -> Ctx {
+        Ctx::from_parts(CtxParts {
             request_id: self.inner.request_id,
-            plan: Arc::from(plan),
+            plan,
             span,
             deadline,
-            cancel: self.inner.cancel.child_token(),
+            cancel,
             env: self.inner.env.clone(),
             services: self.inner.services.clone(),
-            runner: Some(runner.clone()),
-            depth: self.inner.depth + 1,
-        });
-        runner.run_plan(child, plan, body.into()).await
+            runner: self.inner.runner.clone(),
+            depth: self.inner.depth.saturating_add(1),
+        })
     }
 
     /// The request's id.

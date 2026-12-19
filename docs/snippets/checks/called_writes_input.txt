@@ -1,0 +1,1 @@
+error: plan `called_writes_input`, node `round`: writes `price`, an input of this plan; the caller sets inputs, so nothing in the plan may change them (engrave a new key instead)

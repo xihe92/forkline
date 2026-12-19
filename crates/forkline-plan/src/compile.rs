@@ -7,10 +7,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use forkline_core::{
-    Access, BuildContext, FixedBitSet, KeySpec, NodeImpl, NodeKind, Registry, Resolved, ServiceRegistry, Slot,
+    Access, BuildContext, ElementFailure, FixedBitSet, KeySpec, ListOps, NodeImpl, NodeKind, Registry, Resolved,
+    ServiceRegistry, Slot,
 };
 
-use crate::config::{OnConflict, PlanConfig, PlansFile};
+use crate::config::{NodeConfig, OnConflict, OnError, PlanConfig, PlansFile};
 use crate::diagnostic::{Diagnostic, Diagnostics};
 use crate::graph::{PlanGraph, check_structure};
 
@@ -26,6 +27,9 @@ pub struct KeyInfo {
     pub type_id: TypeId,
     /// Value type name, for messages.
     pub type_name: &'static str,
+    /// How to handle a `Vec` of the value type, when a module's contract
+    /// gave it; a key only `call` and `for_each` nodes write has none.
+    pub list: Option<ListOps>,
 }
 
 /// The plan's keys, interned to slots.
@@ -61,17 +65,26 @@ impl KeyTable {
         self.keys.iter()
     }
 
-    fn intern(&mut self, name: &str, type_id: TypeId, type_name: &'static str) -> Result<Slot, &KeyInfo> {
+    fn intern(
+        &mut self,
+        name: &str,
+        type_id: TypeId,
+        type_name: &'static str,
+        list: Option<ListOps>,
+    ) -> Result<Slot, &KeyInfo> {
         if let Some(&slot) = self.index.get(name) {
-            return match self.keys.get(slot as usize) {
-                Some(info) if info.type_id == type_id => Ok(slot),
+            return match self.keys.get_mut(slot as usize) {
+                Some(info) if info.type_id == type_id => {
+                    info.list = info.list.or(list);
+                    Ok(slot)
+                }
                 Some(info) => Err(info),
                 None => Ok(slot),
             };
         }
         let slot = Slot::try_from(self.keys.len()).unwrap_or(Slot::MAX);
         let name: Arc<str> = Arc::from(name);
-        self.keys.push(KeyInfo { name: name.clone(), type_id, type_name });
+        self.keys.push(KeyInfo { name: name.clone(), type_id, type_name, list });
         self.index.insert(name, slot);
         Ok(slot)
     }
@@ -84,6 +97,65 @@ pub struct Edge {
     pub to: NodeId,
     /// Branch label, for edges out of a branch.
     pub label: Option<Arc<str>>,
+}
+
+/// What a `call` or `for_each` node runs, bound to the slots of both plans.
+#[derive(Clone, Debug)]
+pub struct CallNode {
+    /// The called plan.
+    pub plan: Arc<str>,
+    /// The called plan's inputs, each from a slot of this plan:
+    /// `(called plan's slot, this plan's slot)`. A `for_each` passes these
+    /// to every run; the element goes to [`ForEach::element`].
+    pub inputs: Vec<(Slot, Slot)>,
+    /// The called plan's outputs, each into a slot of this plan.
+    pub outputs: Vec<CallOutput>,
+    /// Set for a `for_each` node.
+    pub each: Option<ForEach>,
+}
+
+/// One output of a called plan, and where the caller keeps it.
+#[derive(Clone, Debug)]
+pub struct CallOutput {
+    /// The called plan's slot.
+    pub from: Slot,
+    /// This plan's slot.
+    pub to: Slot,
+    /// A `for_each`: how to collect the runs' values into a `Vec`.
+    pub collect: Option<ListOps>,
+}
+
+/// How a `for_each` node runs its called plan.
+#[derive(Clone, Debug)]
+pub struct ForEach {
+    /// This plan's slot holding the list.
+    pub list: Slot,
+    /// The called plan's slot each element goes to.
+    pub element: Slot,
+    /// How to split the list into elements.
+    pub split: ListOps,
+    /// How many runs may go at once.
+    pub concurrency: usize,
+    /// What a failed run does.
+    pub on_error: OnError,
+    /// With `on_error = "collect"`: this plan's slot that lists the failures.
+    pub failed: Option<Slot>,
+}
+
+/// The module behind a `call` or `for_each` node. The engine runs those
+/// nodes itself, from [`CompiledNode::call`]; this only answers if something
+/// calls the node as a module.
+struct CallStep;
+
+impl forkline_core::node::erased::DynModule for CallStep {
+    fn dyn_call<'a>(
+        &'a self,
+        _cx: &'a forkline_core::Ctx,
+        _map: &'a mut forkline_core::RequestMap,
+        _slots: &'a [Slot],
+    ) -> forkline_core::node::BoxFuture<'a, Result<(), forkline_core::NodeError>> {
+        Box::pin(std::future::ready(Err(forkline_core::NodeError::internal("a call node runs only in the engine"))))
+    }
 }
 
 /// One node, built and bound to its slots.
@@ -109,6 +181,9 @@ pub struct CompiledNode {
     pub resolved: Resolved,
     /// The node's `config` table as written in the plan.
     pub config: Option<toml::Value>,
+    /// For a `call` or `for_each` node, what it runs. Its `imp` is then a
+    /// placeholder, and its contract empty.
+    pub call: Option<Arc<CallNode>>,
 }
 
 impl CompiledNode {
@@ -127,6 +202,7 @@ impl fmt::Debug for CompiledNode {
             .field("slots", &self.slots)
             .field("children", &self.children)
             .field("spawn", &self.spawn)
+            .field("call", &self.call)
             .finish()
     }
 }
@@ -136,10 +212,14 @@ impl fmt::Debug for CompiledNode {
 pub struct CompiledPlan {
     /// Plan name.
     pub name: Arc<str>,
-    /// Root (decode) node.
+    /// Root node: the decode node of a served plan.
     pub root: NodeId,
-    /// Terminal node.
-    pub terminal: NodeId,
+    /// Terminal node of a served plan; `None` for a called plan.
+    pub terminal: Option<NodeId>,
+    /// A called plan's inputs, by name, with their slots.
+    pub inputs: Vec<(Arc<str>, Slot)>,
+    /// A called plan's outputs, by name, with their slots.
+    pub outputs: Vec<(Arc<str>, Slot)>,
     /// Nodes, indexed by [`NodeId`].
     pub nodes: Vec<CompiledNode>,
     /// Interned keys.
@@ -158,6 +238,17 @@ impl CompiledPlan {
     pub fn node(&self, id: NodeId) -> Option<&CompiledNode> {
         self.nodes.get(id)
     }
+
+    /// True for a called plan: one a `call` or `for_each` node runs, with no
+    /// terminal.
+    pub fn is_called(&self) -> bool {
+        self.terminal.is_none()
+    }
+
+    /// The called plans this plan's `call` and `for_each` nodes run.
+    pub fn callees(&self) -> impl Iterator<Item = &Arc<str>> {
+        self.nodes.iter().filter_map(|n| n.call.as_ref().map(|c| &c.plan))
+    }
 }
 
 /// Compile every plan in a file with no services. See [`compile_all_with`].
@@ -166,22 +257,119 @@ pub fn compile_all(file: &PlansFile, registry: &Registry) -> Result<BTreeMap<Str
 }
 
 /// Compile every plan in a file. Fails with every problem from every plan.
+///
+/// Called plans are compiled before the plans that call them, so a `call`
+/// or `for_each` node sees its called plan's inputs, outputs and types.
 pub fn compile_all_with(
     file: &PlansFile,
     registry: &Registry,
     services: &ServiceRegistry,
 ) -> Result<BTreeMap<String, Arc<CompiledPlan>>, Diagnostics> {
-    let mut plans = BTreeMap::new();
     let mut diags = Vec::new();
-    for (name, plan) in &file.plans {
-        match compile_with(name, plan, registry, services) {
+    let (order, blocked) = call_order(file, &mut diags);
+    let mut plans: BTreeMap<String, Arc<CompiledPlan>> = BTreeMap::new();
+    let mut failed: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    for name in order {
+        let Some(plan) = file.plans.get(name) else { continue };
+        if blocked.contains(&name) {
+            failed.insert(name.as_str());
+            continue;
+        }
+        // A call into a plan that failed to compile is reported there.
+        if plan.calls().any(|(_, callee)| failed.contains(callee)) {
+            failed.insert(name.as_str());
+            continue;
+        }
+        match compile_in(name, plan, registry, services, &plans) {
             Ok(p) => {
                 plans.insert(name.clone(), Arc::new(p));
             }
-            Err(d) => diags.extend(d.0),
+            Err(d) => {
+                failed.insert(name.as_str());
+                diags.extend(d.0);
+            }
         }
     }
     if diags.is_empty() { Ok(plans) } else { Err(Diagnostics(diags)) }
+}
+
+/// The plans in an order where every called plan comes before its callers,
+/// and the plans not to compile because a call of theirs can't be resolved:
+/// it names a plan that isn't there or is served, or the calls form a cycle.
+fn call_order<'f>(file: &'f PlansFile, diags: &mut Vec<Diagnostic>) -> (Vec<&'f String>, Vec<&'f String>) {
+    let mut blocked = Vec::new();
+    for (name, plan) in &file.plans {
+        for (node, callee) in plan.calls() {
+            let problem = match file.plans.get(callee) {
+                None => Some(format!("runs plan `{callee}`, which is not in this file")),
+                Some(target) if !target.is_called() => Some(format!(
+                    "runs plan `{callee}`, which is served (it has a terminal); only a plan without a terminal can \
+                     be called"
+                )),
+                Some(_) => None,
+            };
+            if let Some(message) = problem {
+                diags.push(Diagnostic::node(name, node, message));
+                if !blocked.contains(&name) {
+                    blocked.push(name);
+                }
+            }
+        }
+    }
+    // Depth first, callees first; a plan met again while still open is on a cycle.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mark {
+        Open,
+        Done,
+    }
+    fn visit<'f>(
+        name: &'f String,
+        file: &'f PlansFile,
+        marks: &mut BTreeMap<&'f String, Mark>,
+        path: &mut Vec<&'f String>,
+        order: &mut Vec<&'f String>,
+        cycles: &mut Vec<Vec<&'f String>>,
+    ) {
+        match marks.get(name) {
+            Some(Mark::Done) => return,
+            Some(Mark::Open) => {
+                let start = path.iter().position(|p| *p == name).unwrap_or(0);
+                cycles.push(path[start..].to_vec());
+                return;
+            }
+            None => {}
+        }
+        marks.insert(name, Mark::Open);
+        path.push(name);
+        if let Some(plan) = file.plans.get(name) {
+            for (_, callee) in plan.calls() {
+                if let Some((key, _)) = file.plans.get_key_value(callee) {
+                    visit(key, file, marks, path, order, cycles);
+                }
+            }
+        }
+        path.pop();
+        marks.insert(name, Mark::Done);
+        order.push(name);
+    }
+    let mut marks = BTreeMap::new();
+    let mut order = Vec::new();
+    let mut cycles = Vec::new();
+    for name in file.plans.keys() {
+        visit(name, file, &mut marks, &mut Vec::new(), &mut order, &mut cycles);
+    }
+    for cycle in cycles {
+        let mut words: Vec<String> = cycle.iter().map(|p| format!("`{p}`")).collect();
+        words.push(format!("`{}`", cycle[0]));
+        let chain = words.join(" calls ");
+        diags.push(Diagnostic::plan(cycle[0], format!("the calls form a cycle: {chain}")));
+        for name in cycle {
+            if !blocked.contains(&name) {
+                blocked.push(name);
+            }
+        }
+    }
+    (order, blocked)
 }
 
 /// Compile one plan with no services. See [`compile_with`].
@@ -190,22 +378,53 @@ pub fn compile(name: &str, plan: &PlanConfig, registry: &Registry) -> Result<Com
 }
 
 /// Validate one plan against the registry and build its modules, which may
-/// resolve services from `services`.
+/// resolve services from `services`. A plan with `call` or `for_each` nodes
+/// needs the plans they call: compile it with [`compile_all_with`], or
+/// [`compile_in`].
 pub fn compile_with(
     name: &str,
     plan: &PlanConfig,
     registry: &Registry,
     services: &ServiceRegistry,
 ) -> Result<CompiledPlan, Diagnostics> {
+    compile_in(name, plan, registry, services, &BTreeMap::new())
+}
+
+/// Like [`compile_with`], with the compiled plans its `call` and `for_each`
+/// nodes may run.
+pub fn compile_in(
+    name: &str,
+    plan: &PlanConfig,
+    registry: &Registry,
+    services: &ServiceRegistry,
+    called: &BTreeMap<String, Arc<CompiledPlan>>,
+) -> Result<CompiledPlan, Diagnostics> {
     let (graph, mut diags) = check_structure(name, plan);
 
-    // Every module exists.
+    // Every module exists, and every called plan.
     let mut kinds: Vec<Option<NodeKind>> = Vec::with_capacity(plan.nodes.len());
     for (node, cfg) in &plan.nodes {
-        match registry.get(&cfg.module) {
+        if let Some(callee) = cfg.called_plan() {
+            if called.contains_key(callee) {
+                kinds.push(Some(NodeKind::Module));
+            } else {
+                diags.push(Diagnostic::node(
+                    name,
+                    node,
+                    format!("runs plan `{callee}`, which is not a loaded called plan"),
+                ));
+                kinds.push(None);
+            }
+            continue;
+        }
+        let Some(module) = cfg.module.as_deref() else {
+            kinds.push(None);
+            continue;
+        };
+        match registry.get(module) {
             Some(entry) => kinds.push(Some(entry.kind())),
             None => {
-                diags.push(Diagnostic::node(name, node, format!("module `{}` is not registered", cfg.module)));
+                diags.push(Diagnostic::node(name, node, format!("module `{module}` is not registered")));
                 kinds.push(None);
             }
         }
@@ -215,21 +434,34 @@ pub fn compile_with(
         check_positions(name, plan, graph, &kinds, &mut diags);
     }
 
-    // Keys: renames, interning and type agreement.
+    // Keys: renames, interning and type agreement. `uses` lists what each
+    // node does to which slot, for the data checks.
     let mut keys = KeyTable::default();
     let mut bindings: Vec<Box<[Slot]>> = Vec::with_capacity(plan.nodes.len());
+    let mut uses: Vec<Vec<(Access, Slot)>> = Vec::with_capacity(plan.nodes.len());
+    let mut calls: Vec<Option<Arc<CallNode>>> = Vec::with_capacity(plan.nodes.len());
     for (node, cfg) in &plan.nodes {
-        let Some(entry) = registry.get(&cfg.module) else {
+        if let Some(callee) = cfg.called_plan().and_then(|c| called.get(c)) {
+            let (call, used) = bind_call(name, node, cfg, callee, &mut keys, &mut diags);
             bindings.push(Box::new([]));
+            uses.push(used);
+            calls.push(call.map(Arc::new));
+            continue;
+        }
+        calls.push(None);
+        let Some(entry) = cfg.module.as_deref().and_then(|m| registry.get(m)) else {
+            bindings.push(Box::new([]));
+            uses.push(Vec::new());
             continue;
         };
+        let module = entry.name();
         let contract = entry.contract();
         for local in cfg.rename.keys() {
             if !contract.iter().any(|k| k.name == local) {
                 diags.push(Diagnostic::node(
                     name,
                     node,
-                    format!("rename of `{local}`: module `{}` has no key of that name", cfg.module),
+                    format!("rename of `{local}`: module `{module}` has no key of that name"),
                 ));
             }
         }
@@ -244,7 +476,7 @@ pub fn compile_with(
                     format!("keys `{other}` and `{}` both map to plan key `{global}`", spec.name),
                 ));
             }
-            match keys.intern(global, (spec.type_id)(), (spec.type_name)()) {
+            match keys.intern(global, (spec.type_id)(), (spec.type_name)(), Some((spec.list)())) {
                 Ok(slot) => slots.push(slot),
                 Err(existing) => {
                     diags.push(Diagnostic::node(
@@ -260,20 +492,47 @@ pub fn compile_with(
                 }
             }
         }
+        uses.push(contract.iter().map(|spec| spec.access).zip(slots.iter().copied()).collect());
         bindings.push(slots.into_boxed_slice());
+    }
+
+    // A called plan's inputs and outputs take their types from the nodes
+    // that use them.
+    let mut inputs = Vec::new();
+    let mut outputs = Vec::new();
+    for (what, list, out) in [("input", &plan.inputs, &mut inputs), ("output", &plan.outputs, &mut outputs)] {
+        for key in list {
+            match keys.slot(key) {
+                Some(slot) => out.push((Arc::from(key.as_str()), slot)),
+                None => diags.push(Diagnostic::plan(
+                    name,
+                    format!(
+                        "{what} `{key}` is not {} by any node, so its type is unknown",
+                        if what == "input" { "read" } else { "written" }
+                    ),
+                )),
+            }
+        }
     }
 
     // Build modules from their config.
     let mut imps: Vec<Option<NodeImpl>> = Vec::with_capacity(plan.nodes.len());
     let mut resolved: Vec<Resolved> = Vec::with_capacity(plan.nodes.len());
     for (node, cfg) in &plan.nodes {
+        if cfg.called_plan().is_some() {
+            imps.push(Some(NodeImpl::Module(Arc::new(CallStep))));
+            resolved.push(Resolved::default());
+            continue;
+        }
         let used = std::cell::RefCell::new(Resolved::default());
         let cx = BuildContext::recording(name, node, services, &used);
-        let built = registry.get(&cfg.module).and_then(|entry| match entry.build(cfg.config.as_ref(), &cx) {
-            Ok(imp) => Some(imp),
-            Err(e) => {
-                diags.push(Diagnostic::node(name, node, format!("module `{}`: {e}", cfg.module)));
-                None
+        let built = cfg.module.as_deref().and_then(|module| registry.get(module)).and_then(|entry| {
+            match entry.build(cfg.config.as_ref(), &cx) {
+                Ok(imp) => Some(imp),
+                Err(e) => {
+                    diags.push(Diagnostic::node(name, node, format!("module `{}`: {e}", entry.name())));
+                    None
+                }
             }
         });
         imps.push(built);
@@ -281,7 +540,13 @@ pub fn compile_with(
     }
 
     if let (Some(graph), true) = (&graph, diags.is_empty()) {
-        check_data_flow(name, plan, graph, registry, &bindings, &keys, &mut diags);
+        let partial: Vec<bool> = plan
+            .nodes
+            .values()
+            .map(|cfg| cfg.module.as_deref().and_then(|m| registry.get(m)).is_some_and(|e| e.partial()))
+            .collect();
+        let shape = Shape { kinds: &kinds, partial: &partial, uses: &uses };
+        check_data_flow(name, plan, graph, &shape, &keys, &inputs, &outputs, &mut diags);
     }
 
     let graph = match graph {
@@ -291,13 +556,14 @@ pub fn compile_with(
 
     let mut nodes = Vec::with_capacity(plan.nodes.len());
     let mut resolved = resolved.into_iter();
+    let mut calls = calls.into_iter();
     for (i, ((node, cfg), (imp, slots))) in plan.nodes.iter().zip(imps.into_iter().zip(bindings)).enumerate() {
         let Some(imp) = imp else {
             return Err(Diagnostics(vec![Diagnostic::node(name, node, "module was not built")]));
         };
         nodes.push(CompiledNode {
             name: Arc::from(node.as_str()),
-            module: Arc::from(cfg.module.as_str()),
+            module: Arc::from(cfg.label().as_str()),
             imp,
             slots,
             children: graph.children[i]
@@ -306,9 +572,10 @@ pub fn compile_with(
                 .collect(),
             parents: graph.parents[i].clone(),
             spawn: cfg.spawn,
-            contract: registry.get(&cfg.module).map_or(&[], |e| e.contract()),
+            contract: cfg.module.as_deref().and_then(|m| registry.get(m)).map_or(&[], |e| e.contract()),
             resolved: resolved.next().unwrap_or_default(),
             config: cfg.config.clone(),
+            call: calls.next().flatten(),
         });
     }
 
@@ -317,12 +584,160 @@ pub fn compile_with(
         name: Arc::from(name),
         root: graph.root,
         terminal: graph.terminal,
+        inputs,
+        outputs,
         nodes,
         keys,
         time_budget: Duration::from_millis(plan.time_budget_ms),
         on_conflict: plan.on_conflict,
         warnings,
     })
+}
+
+/// Bind a `call` or `for_each` node to the plan it runs: each key it passes
+/// or receives gets the called plan's type in this plan. Returns the binding
+/// (`None` when something didn't match) and what the node does to which
+/// slot, for the data checks: it reads every key it passes, and engraves
+/// every key it receives.
+fn bind_call(
+    plan: &str,
+    node: &str,
+    cfg: &NodeConfig,
+    callee: &CompiledPlan,
+    keys: &mut KeyTable,
+    diags: &mut Vec<Diagnostic>,
+) -> (Option<CallNode>, Vec<(Access, Slot)>) {
+    let before = diags.len();
+    let callee_name = &*callee.name;
+    let mut uses = Vec::new();
+    let mut fail = |message: String| diags.push(Diagnostic::node(plan, node, message));
+    let slot_in = |list: &[(Arc<str>, Slot)], key: &str| list.iter().find(|(k, _)| &**k == key).map(|&(_, s)| s);
+
+    // The caller's key gets the called plan's type, or this message.
+    let mut intern = |caller_key: &str,
+                      type_id: TypeId,
+                      type_name: &'static str,
+                      list: Option<ListOps>,
+                      what: &dyn Fn(&str) -> String,
+                      fail: &mut dyn FnMut(String)|
+     -> Slot {
+        match keys.intern(caller_key, type_id, type_name, list) {
+            Ok(slot) => slot,
+            Err(existing) => {
+                fail(what(existing.type_name));
+                Slot::MAX
+            }
+        }
+    };
+
+    // Every input of the called plan comes from somewhere.
+    let as_key = cfg.for_each.as_ref().and(cfg.as_key.as_deref());
+    for (input, _) in &callee.inputs {
+        if !cfg.inputs.contains_key(&**input) && as_key != Some(&**input) {
+            fail(format!("`{callee_name}` needs input `{input}`; pass it in `inputs`"));
+        }
+    }
+    let mut inputs = Vec::new();
+    for (called_key, caller_key) in &cfg.inputs {
+        let Some(from) = slot_in(&callee.inputs, called_key) else {
+            fail(format!("`{callee_name}` has no input `{called_key}`"));
+            continue;
+        };
+        let Some(info) = callee.keys.info(from) else { continue };
+        let what = |here: &str| {
+            format!(
+                "input `{called_key}` is `{}` in `{callee_name}`, but `{caller_key}` is `{here}` here",
+                info.type_name
+            )
+        };
+        let slot = intern(caller_key, info.type_id, info.type_name, info.list, &what, &mut fail);
+        inputs.push((from, slot));
+        uses.push((Access::Read, slot));
+    }
+
+    let each = cfg.for_each.as_deref();
+    let mut outputs = Vec::new();
+    let mut received = std::collections::BTreeSet::new();
+    for (called_key, caller_key) in &cfg.outputs {
+        if !received.insert(caller_key.as_str()) {
+            fail(format!("two outputs go to `{caller_key}`"));
+            continue;
+        }
+        let Some(from) = slot_in(&callee.outputs, called_key) else {
+            fail(format!("`{callee_name}` has no output `{called_key}`"));
+            continue;
+        };
+        let Some(info) = callee.keys.info(from) else { continue };
+        let (type_id, type_name, list, collect) = match each {
+            None => (info.type_id, info.type_name, info.list, None),
+            Some(_) => match info.list {
+                Some(ops) => ((ops.type_id)(), (ops.type_name)(), None, Some(ops)),
+                None => {
+                    fail(format!(
+                        "can't collect output `{called_key}` of `{callee_name}` into a list: no module gives its type"
+                    ));
+                    continue;
+                }
+            },
+        };
+        let what = |here: &str| {
+            format!(
+                "output `{called_key}` of `{callee_name}` makes `{caller_key}` a `{type_name}`, but it is `{here}` here"
+            )
+        };
+        let slot = intern(caller_key, type_id, type_name, list, &what, &mut fail);
+        outputs.push(CallOutput { from, to: slot, collect });
+        uses.push((Access::Engraved, slot));
+    }
+
+    let mut for_each = None;
+    if let (Some(list_key), Some(as_key)) = (each, as_key) {
+        match slot_in(&callee.inputs, as_key).and_then(|s| Some((s, callee.keys.info(s)?))) {
+            None => fail(format!("`as = \"{as_key}\"`, but `{callee_name}` has no input `{as_key}`")),
+            Some((element, info)) => match info.list {
+                None => fail(format!("can't split a list into `{as_key}`: no module gives its type")),
+                Some(split) => {
+                    let what = |here: &str| {
+                        format!(
+                            "`{list_key}` is `{here}` here, not a list of `{}` (`{}`), which `{callee_name}` takes \
+                             as `{as_key}`",
+                            info.type_name,
+                            (split.type_name)()
+                        )
+                    };
+                    let list = intern(list_key, (split.type_id)(), (split.type_name)(), None, &what, &mut fail);
+                    uses.push((Access::Read, list));
+                    let failed = cfg.failed.as_deref().map(|key| {
+                        let what =
+                            |here: &str| format!("`failed` makes `{key}` a list of failures, but it is `{here}` here");
+                        let slot = intern(
+                            key,
+                            TypeId::of::<Vec<ElementFailure>>(),
+                            std::any::type_name::<Vec<ElementFailure>>(),
+                            None,
+                            &what,
+                            &mut fail,
+                        );
+                        uses.push((Access::Engraved, slot));
+                        slot
+                    });
+                    for_each = Some(ForEach {
+                        list,
+                        element,
+                        split,
+                        concurrency: cfg.concurrency.unwrap_or(1),
+                        on_error: cfg.on_error.unwrap_or_default(),
+                        failed,
+                    });
+                }
+            },
+        }
+    }
+    drop(fail);
+    if diags.len() > before {
+        return (None, uses);
+    }
+    (Some(CallNode { plan: callee.name.clone(), inputs, outputs, each: for_each }), uses)
 }
 
 /// Warn about a branch arm that makes the request fail whenever it is chosen:
@@ -389,6 +804,7 @@ fn check_positions(
     let mut encoders = Vec::new();
     let order = topo_order(graph);
     let flow = Flow::new(graph, &order);
+    let called = plan.is_called();
     for (i, (node, cfg)) in plan.nodes.iter().enumerate() {
         let Some(kind) = kinds.get(i).copied().flatten() else {
             continue;
@@ -396,26 +812,37 @@ fn check_positions(
         let children = &graph.children[i];
         let parents = &graph.parents[i];
         let labelled = children.iter().any(|(_, l)| l.is_some());
-        let module = &cfg.module;
+        let module = cfg.label();
 
-        if i == graph.root && kind != NodeKind::Decode {
+        if called && matches!(kind, NodeKind::Decode | NodeKind::Encode | NodeKind::Terminal) {
+            diags.push(Diagnostic::node(
+                name,
+                node,
+                format!(
+                    "a called plan has no {kind} node: its inputs are in the map when it starts, its outputs go back \
+                     to the caller, and a failure fails the caller's node; `{module}` is a {kind} module"
+                ),
+            ));
+            continue;
+        }
+        if !called && i == graph.root && kind != NodeKind::Decode {
             diags.push(Diagnostic::node(
                 name,
                 node,
                 format!("the root must be a decode module, `{module}` is a {kind}"),
             ));
         }
-        if i != graph.root && kind == NodeKind::Decode {
+        if !called && i != graph.root && kind == NodeKind::Decode {
             diags.push(Diagnostic::node(name, node, "a decode module can only be the root"));
         }
-        if i == graph.terminal && kind != NodeKind::Terminal {
+        if graph.is_terminal(i) && kind != NodeKind::Terminal {
             diags.push(Diagnostic::node(
                 name,
                 node,
                 format!("the terminal must be a terminal module, `{module}` is a {kind}"),
             ));
         }
-        if i != graph.terminal && kind == NodeKind::Terminal {
+        if !graph.is_terminal(i) && kind == NodeKind::Terminal {
             diags.push(Diagnostic::node(name, node, "a terminal module can only be the plan's terminal"));
         }
         if labelled && !kind.is_branching() {
@@ -470,14 +897,18 @@ fn check_positions(
             }
         }
         // A multibranch is a fork whose paths are chosen per request; a branch
-        // runs one path, so there is nothing to run alongside it.
-        if cfg.spawn && !graph.is_fork(i, kind == NodeKind::Branch) {
+        // runs one path, so there is nothing to run alongside it. A
+        // `for_each` node's runs can go on their own tasks too.
+        if cfg.spawn && cfg.for_each.is_none() && !graph.is_fork(i, kind == NodeKind::Branch) {
             diags.push(Diagnostic::node(
                 name,
                 node,
-                "`spawn = true` only applies to a fork or a multibranch with two or more children",
+                "`spawn = true` only applies to a fork, a multibranch with two or more children, or a `for_each` node",
             ));
         }
+    }
+    if called {
+        return;
     }
     match encoders.len() {
         0 => diags.push(Diagnostic::plan(name, "the plan has no encode node")),
@@ -485,6 +916,14 @@ fn check_positions(
         _ => diags
             .push(Diagnostic::plan(name, format!("the plan has more than one encode node: {}", encoders.join(", ")))),
     }
+}
+
+/// What the data checks know about each node: its kind, whether it is a
+/// partial join, and what it does to which slot.
+struct Shape<'a> {
+    kinds: &'a [Option<NodeKind>],
+    partial: &'a [bool],
+    uses: &'a [Vec<(Access, Slot)>],
 }
 
 /// Every required key (`read k: T`) must be written upstream on every path that reaches the
@@ -501,44 +940,68 @@ fn check_positions(
 /// lacking a key depend on the same choice. A read they reject is tried again
 /// with each combination of the branch and multibranch choices before it
 /// (see [`Data::every_choice`]), up to the plan's `choice_cases`.
+///
+/// A called plan's inputs are there when its root runs, and nothing in it
+/// may change them. Its outputs must be there at its end, checked like the
+/// reads of a node every leaf links to (see [`check_end`]).
+#[allow(clippy::too_many_arguments)]
 fn check_data_flow(
     name: &str,
     plan: &PlanConfig,
     graph: &PlanGraph,
-    registry: &Registry,
-    bindings: &[Box<[Slot]>],
+    shape: &Shape<'_>,
     keys: &KeyTable,
+    inputs: &[(Arc<str>, Slot)],
+    outputs: &[(Arc<str>, Slot)],
     diags: &mut Vec<Diagnostic>,
 ) {
-    let configs: Vec<_> = plan.nodes.values().collect();
-    let entry = |i: usize| configs.get(i).and_then(|c| registry.get(&c.module));
-    let contract = |i: usize| entry(i).map(|e| e.contract()).unwrap_or(&[]);
-    let kind = |i: usize| entry(i).map(|e| e.kind());
-    let partial = |i: usize| entry(i).is_some_and(|e| e.partial());
-    let slots = |i: usize| bindings.get(i).map_or(&[][..], |b| &b[..]);
+    let kind = |i: usize| shape.kinds.get(i).copied().flatten();
+    let partial = |i: usize| shape.partial.get(i).copied().unwrap_or(false);
+    let uses = |i: usize| shape.uses.get(i).map_or(&[][..], |u| &u[..]);
+
+    let mut start = FixedBitSet::with_capacity(keys.len());
+    for &(_, slot) in inputs {
+        start.insert(slot as usize);
+    }
+    for (i, node) in graph.names.iter().enumerate() {
+        for &(access, slot) in uses(i) {
+            if access.writes() && start.contains(slot as usize) {
+                let key = keys.info(slot).map_or("?", |k| &*k.name);
+                diags.push(Diagnostic::node(
+                    name,
+                    node,
+                    format!(
+                        "{} `{key}`, an input of this plan; the caller sets inputs, so nothing in the plan may change \
+                         them (engrave a new key instead)",
+                        if access == Access::Erased { "erases" } else { "writes" }
+                    ),
+                ));
+            }
+        }
+    }
 
     let order = topo_order(graph);
     let flow = Flow::new(graph, &order);
     let data = Data {
-        contract: &contract,
-        slots: &slots,
+        uses: &uses,
         keys: keys.len(),
         partial: &partial,
         owners: &flow.idom,
         order: &order,
         kind: &kind,
+        start: &start,
     };
 
-    check_written_once(name, graph, &flow, &order, &kind, &partial, plan.choice_cases, &contract, &slots, keys, diags);
+    check_written_once(name, graph, &flow, &order, &kind, &partial, plan.choice_cases, &uses, keys, diags);
 
     let (seen, left) = data.available(graph, &flow, &kind);
     for &i in &order {
-        if i == graph.terminal {
+        if graph.is_terminal(i) {
             // The terminal can run after a failure anywhere, so nothing is
             // sure to be in the map: it may only read keys as `Option`.
-            for (spec, &slot) in contract(i).iter().zip(slots(i)) {
-                if spec.access.requires() {
-                    let key = keys.info(slot).map_or(spec.name, |k| &*k.name);
+            for &(access, slot) in uses(i) {
+                if access.requires() {
+                    let key = keys.info(slot).map_or("?", |k| &*k.name);
                     diags.push(Diagnostic::node(
                         name,
                         &graph.names[i],
@@ -552,22 +1015,15 @@ fn check_data_flow(
             continue;
         }
         let is_join = kind(i) == Some(NodeKind::Join);
-        for (spec, &slot) in contract(i).iter().zip(slots(i)) {
-            if !spec.access.requires() {
+        for &(access, slot) in uses(i) {
+            if !access.requires() {
                 continue;
             }
             let Some(why) = data.misses(graph, &seen, &left, i, slot as usize) else {
                 continue;
             };
-            let verdict = match plan.choice_cases {
-                0 => Verdict::Off,
-                cap => match data.every_choice(graph, i, slot as usize, cap) {
-                    // No choice before it: the rules above already said why.
-                    Verdict::Fails { case, .. } if case.is_empty() => Verdict::Off,
-                    verdict => verdict,
-                },
-            };
-            let key = keys.info(slot).map_or(spec.name, |k| &*k.name);
+            let verdict = data.verdict(graph, i, slot as usize, plan.choice_cases);
+            let key = keys.info(slot).map_or("?", |k| &*k.name);
             let message = match (verdict, is_join) {
                 (Verdict::Fine, _) => continue,
                 (Verdict::Fails { case, why }, false) => {
@@ -595,6 +1051,96 @@ fn check_data_flow(
             diags.push(Diagnostic::node(name, &graph.names[i], message));
         }
     }
+
+    if plan.is_called() {
+        check_end(name, plan, graph, shape, keys, &start, outputs, diags);
+    }
+}
+
+/// A called plan ends once, with every output there. Its end is checked like
+/// an ordinary node that every leaf links to and that reads every output: two
+/// leaves that can run in one request must meet at a join first, and each
+/// output must be engraved on every path to the end.
+#[allow(clippy::too_many_arguments)]
+fn check_end(
+    name: &str,
+    plan: &PlanConfig,
+    graph: &PlanGraph,
+    shape: &Shape<'_>,
+    keys: &KeyTable,
+    start: &FixedBitSet,
+    outputs: &[(Arc<str>, Slot)],
+    diags: &mut Vec<Diagnostic>,
+) {
+    let n = graph.names.len();
+    let end = n;
+    let mut with_end = graph.clone();
+    with_end.names.push("the end".into());
+    with_end.children.push(Vec::new());
+    let leaves: Vec<usize> = (0..n).filter(|&i| graph.children[i].is_empty()).collect();
+    for &leaf in &leaves {
+        with_end.children[leaf].push((end, None));
+    }
+    with_end.parents.push(leaves);
+    let kinds: Vec<Option<NodeKind>> = (0..=n)
+        .map(|i| if i == end { Some(NodeKind::Module) } else { shape.kinds.get(i).copied().flatten() })
+        .collect();
+    let order = topo_order(&with_end);
+    let flow = Flow::new(&with_end, &order);
+
+    if with_end.parents[end].len() >= 2
+        && let Some((p, q, d)) = flow.concurrent_parents(end, &kinds)
+    {
+        let what = match kinds.get(d).copied().flatten() {
+            Some(NodeKind::Branch) => "branch",
+            Some(NodeKind::MultiBranch) => "multibranch",
+            _ => "fork",
+        };
+        diags.push(Diagnostic::plan(
+            name,
+            format!(
+                "the paths ending at `{}` and `{}` can both run in one call (after {what} `{}`), but a called plan \
+                 ends once, with one set of outputs: join them before the end",
+                graph.names[p], graph.names[q], graph.names[d]
+            ),
+        ));
+    }
+
+    let read_outputs: Vec<(Access, Slot)> = outputs.iter().map(|&(_, slot)| (Access::Read, slot)).collect();
+    let kind = |i: usize| kinds.get(i).copied().flatten();
+    let partial = |i: usize| i != end && shape.partial.get(i).copied().unwrap_or(false);
+    let uses = |i: usize| if i == end { &read_outputs[..] } else { shape.uses.get(i).map_or(&[][..], |u| &u[..]) };
+    let data = Data {
+        uses: &uses,
+        keys: keys.len(),
+        partial: &partial,
+        owners: &flow.idom,
+        order: &order,
+        kind: &kind,
+        start,
+    };
+    let (seen, left) = data.available(&with_end, &flow, &kind);
+    for (key, slot) in outputs {
+        let slot = *slot as usize;
+        let Some(why) = data.misses(&with_end, &seen, &left, end, slot) else {
+            continue;
+        };
+        let message = match data.verdict(&with_end, end, slot, plan.choice_cases) {
+            Verdict::Fine => continue,
+            Verdict::Fails { case, why } => {
+                let why = if why.is_empty() { "nothing on the way engraves it".to_owned() } else { why };
+                format!("output `{key}` may be missing at the end: when {case}, {why}")
+            }
+            verdict => {
+                let why = if why.is_empty() { why } else { format!(": {why}") };
+                format!(
+                    "output `{key}` is not engraved on every path to the end{why} ({}engrave it on every path)",
+                    verdict.stopped(plan.choice_cases)
+                )
+            }
+        };
+        diags.push(Diagnostic::plan(name, message));
+    }
 }
 
 /// An engraved key is written once: no other write of it may come after
@@ -614,8 +1160,7 @@ fn check_written_once<'s>(
     kind: &dyn Fn(usize) -> Option<NodeKind>,
     partial: &dyn Fn(usize) -> bool,
     cap: usize,
-    contract: &dyn Fn(usize) -> &'static [KeySpec],
-    slots: &dyn Fn(usize) -> &'s [Slot],
+    uses: &dyn Fn(usize) -> &'s [(Access, Slot)],
     keys: &KeyTable,
     diags: &mut Vec<Diagnostic>,
 ) {
@@ -624,12 +1169,12 @@ fn check_written_once<'s>(
     // Each key's writers, in run order, with how they write it.
     let mut writers: Vec<Vec<(usize, Access)>> = vec![Vec::new(); keys.len()];
     for &i in order {
-        if i == graph.terminal {
+        if graph.is_terminal(i) {
             continue;
         }
-        for (spec, &slot) in contract(i).iter().zip(slots(i)) {
-            if spec.access.writes() {
-                writers[slot as usize].push((i, spec.access));
+        for &(access, slot) in uses(i) {
+            if access.writes() && (slot as usize) < writers.len() {
+                writers[slot as usize].push((i, access));
             }
         }
     }
@@ -769,8 +1314,7 @@ impl Verdict {
 
 /// What the data check knows about a plan, whichever arms a case keeps.
 struct Data<'a> {
-    contract: &'a dyn Fn(usize) -> &'static [KeySpec],
-    slots: &'a dyn Fn(usize) -> &'a [Slot],
+    uses: &'a dyn Fn(usize) -> &'a [(Access, Slot)],
     keys: usize,
     partial: &'a dyn Fn(usize) -> bool,
     /// Each join's owner in the whole plan: at run time a join merges against
@@ -779,9 +1323,24 @@ struct Data<'a> {
     /// The whole plan's nodes in topological order; it holds for any case.
     order: &'a [usize],
     kind: &'a dyn Fn(usize) -> Option<NodeKind>,
+    /// The keys in the map before the root runs: a called plan's inputs.
+    start: &'a FixedBitSet,
 }
 
 impl Data<'_> {
+    /// What trying each combination of choices says about node `i`'s
+    /// required read of `slot`, which the quick rules rejected.
+    fn verdict(&self, graph: &PlanGraph, i: usize, slot: usize, cap: usize) -> Verdict {
+        match cap {
+            0 => Verdict::Off,
+            cap => match self.every_choice(graph, i, slot, cap) {
+                // No choice before it: the rules above already said why.
+                Verdict::Fails { case, .. } if case.is_empty() => Verdict::Off,
+                verdict => verdict,
+            },
+        }
+    }
+
     /// The keys surely in the map when each node runs, and after it.
     fn available(
         &self,
@@ -815,11 +1374,14 @@ impl Data<'_> {
                     a
                 }
             };
+            if i == graph.root {
+                available.union_with(self.start);
+            }
             seen[i] = available.clone();
             // Only an engraving makes a key available. Nothing can change or
             // erase it afterwards: the written-once check rejects that.
-            for (spec, &slot) in (self.contract)(i).iter().zip((self.slots)(i)) {
-                if spec.access.engraves() {
+            for &(access, slot) in (self.uses)(i) {
+                if access.engraves() && (slot as usize) < self.keys {
                     available.insert(slot as usize);
                 }
             }

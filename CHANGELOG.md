@@ -2,6 +2,50 @@
 
 ## Unreleased
 
+### Calling plans: typed inputs and outputs, `call` and `for_each`
+
+A plan without a `terminal` is a *called* plan. It lists `inputs`, which
+the caller sets before its first node runs, and `outputs`, which it hands
+back; it has no decode, encode or terminal node. Two node kinds run one:
+
+```toml
+price = { call = "price_cart", inputs = { order = "order" }, outputs = { price_cents = "price_cents" } }
+each  = { for_each = "items", as = "item", plan = "price_item",
+          inputs = { discount_percent = "discount_percent" },
+          outputs = { line_cents = "lines" }, concurrency = 4 }
+```
+
+- Values move by pointer: nothing is encoded or parsed. A `for_each` gives
+  each run a clone of its element, a pointer copy for a `Vec<Arc<T>>`.
+- `for_each` collects outputs in input order, runs at most `concurrency`
+  at once, and with `on_error = "collect"` lists failed elements under
+  `failed` as `ElementFailure { index, kind, message }`.
+- The plans are checked when they load: types across the call, inputs
+  never changed, outputs engraved on every path to the end, one end per
+  call, no call cycles, and listeners route only to served plans.
+- A failure in a called plan fails the calling node with the same kind, and
+  a message naming the called plan and node.
+- `Engine::call_with` and `forkline_testkit::run_called_plan` run a called
+  plan from typed inputs, for tests.
+- The book's Subplans page is now [Calling plans](docs/src/core/calling-plans.md);
+  `cx.execute_plan` stays, for plans chosen at run time, and refuses a
+  called plan.
+
+**Breaking** for code that builds these by hand (plans files written for
+rc.2 load unchanged):
+
+- `PlanConfig::terminal` is an `Option<String>`, and `PlanConfig` has
+  `inputs` and `outputs`. `NodeConfig::module` is an `Option<String>`,
+  beside the new `call`, `for_each` and their settings;
+  `NodeConfig::module(name)` builds a module node.
+- `CompiledPlan::terminal` is an `Option<NodeId>`; `CompiledNode` has a
+  `call` field; `KeyInfo` has a `list` field.
+- `KeySpec` has a `list` field (`interface!` fills it), and every contract
+  key type's `Vec` handling comes from it.
+- `EngineError` has `CalledPlan`, `ServedPlan`, `Inputs` and `Failed`.
+- Admin JSON: a plan's `terminal` is `null` for a called plan, which also
+  lists `inputs` and `outputs`.
+
 ### HTTP/2 is off by default on HTTP listeners (**Breaking**)
 
 An `[[http]]` listener now speaks HTTP/1.1 only. Set `http2 = true` to

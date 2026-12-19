@@ -167,3 +167,44 @@ async fn runtime_slow_poll_ms_sets_the_engines_blocking_detector() {
         assert_eq!(engine.slow_poll(), expected, "{runtime:?}");
     }
 }
+
+/// Plan `name` as a called plan: `payload` in, `reply` out, no terminal.
+fn called_plan(name: &str) -> String {
+    format!(
+        "[plans.{name}]\ninputs = [\"payload\"]\noutputs = [\"reply\"]\nroot = \"work\"\n\
+         [plans.{name}.nodes]\nwork = {{ module = \"Work\" }}\n"
+    )
+}
+
+#[tokio::test]
+async fn listeners_serve_only_served_plans() {
+    let mut text = called_plan("c");
+    text.push_str(
+        "[plans.p]\nroot = \"decode\"\nterminal = \"error\"\nlinks = [\"decode -> work\", \"work -> encode\"]\n\
+         [plans.p.nodes]\ndecode = { module = \"BodyDecoder\" }\nwork = { module = \"Work\" }\n\
+         encode = { module = \"ReplyEncoder\" }\nerror = { module = \"ErrorReply\" }\n",
+    );
+    let engine = Arc::new(Engine::new(registry(), &forkline_plan::PlansFile::from_toml_str(&text).unwrap()).unwrap());
+    let config =
+        ServerConfig::from_toml_str("[[http]]\naddr = \"127.0.0.1:0\"\nroutes = { \"/c\" = \"c\", \"/p\" = \"p\" }\n")
+            .unwrap();
+    let err = match BoundServer::bind(&config, engine.clone()).await {
+        Err(ServerError::Config(e)) => e,
+        Err(other) => panic!("unexpected error {other}"),
+        Ok(_) => panic!("a route to a called plan was accepted"),
+    };
+    assert_eq!(
+        err,
+        "http 127.0.0.1:0: route `/c` names plan `c`, a called plan (it has no terminal), which only a `call` or \
+         `for_each` node can run"
+    );
+
+    // A reload may not turn a plan a listener serves into a called plan.
+    engine.require_plans(["p"]);
+    let err = engine.reload(&forkline_plan::PlansFile::from_toml_str(&called_plan("p")).unwrap()).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "plan `p`: is served by a listener, so it must keep its terminal (a called plan can't be served)"
+    );
+    assert!(!engine.has_called_plan("p"), "the running snapshot stays");
+}

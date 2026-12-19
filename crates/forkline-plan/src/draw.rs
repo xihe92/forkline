@@ -142,7 +142,7 @@ impl GraphView {
             nodes,
             edges,
             root: index.get(plan.root.as_str()).copied().unwrap_or(0),
-            terminal: index.get(plan.terminal.as_str()).copied(),
+            terminal: plan.terminal.as_deref().and_then(|t| index.get(t).copied()),
         };
         view.mark_detached();
         view
@@ -165,10 +165,10 @@ impl GraphView {
             .iter()
             .enumerate()
             .map(|(i, node)| {
-                let module = plan.nodes.get(node).map_or_else(String::new, |n| n.module.clone());
-                let kind = if i == graph.root {
+                let module = plan.nodes.get(node).map_or_else(String::new, |n| n.label());
+                let kind = if i == graph.root && !plan.is_called() {
                     GraphKind::Decode
-                } else if i == graph.terminal {
+                } else if graph.is_terminal(i) {
                     GraphKind::Terminal
                 } else if graph.children[i].iter().any(|(_, l)| l.is_some()) {
                     GraphKind::Choice
@@ -194,7 +194,7 @@ impl GraphView {
                 })
             })
             .collect();
-        Ok(Self { title: name.to_owned(), nodes, edges, root: graph.root, terminal: Some(graph.terminal) })
+        Ok(Self { title: name.to_owned(), nodes, edges, root: graph.root, terminal: graph.terminal })
     }
 
     /// Mark links into paths that can't reach the encode node.

@@ -21,14 +21,14 @@ pub mod reply;
 pub mod service;
 
 pub use contract::{
-    Access, Empty, Interface, KeySpec, missing_engraving, missing_engraving_error, missing_requirement,
-    missing_requirement_error,
+    Access, ElementFailure, Empty, Interface, KeySpec, ListOps, list_ops, missing_engraving, missing_engraving_error,
+    missing_requirement, missing_requirement_error,
 };
 pub use ctx::{Ctx, CtxParts, MAX_PLAN_DEPTH, PlanRunner, Protocol, RequestEnv, RequestId};
 pub use durations::{DURATION_BUCKETS, Durations, DurationsSnapshot};
 pub use error::{BuildError, ErrorKind, NodeError, PlanError};
 pub use fixedbitset::FixedBitSet;
-pub use map::{RequestMap, Slot};
+pub use map::{RequestMap, Slot, Value};
 pub use node::{
     Branch, Build, BuildContext, Decode, Encode, Join, JoinStep, Module, MultiBranch, NoConfig, PartialJoin, Resolved,
     Terminal,
@@ -41,7 +41,7 @@ pub use service::{ServiceLookupError, ServiceRegistry};
 /// Items the `interface!` macro expands to. Not part of the public API.
 #[doc(hidden)]
 pub mod __rt {
-    pub use crate::contract::{Access, Interface, KeySpec};
+    pub use crate::contract::{Access, Interface, KeySpec, ListOps, list_ops as list_ops_of};
     pub use crate::map::{RequestMap, Slot};
 
     /// `TypeId::of::<T>` as a function pointer, so contracts can live in a `const`.

@@ -19,9 +19,10 @@ mod draw;
 mod graph;
 
 pub use compile::{
-    CompiledNode, CompiledPlan, Edge, KeyInfo, KeyTable, NodeId, compile, compile_all, compile_all_with, compile_with,
+    CallNode, CallOutput, CompiledNode, CompiledPlan, Edge, ForEach, KeyInfo, KeyTable, NodeId, compile, compile_all,
+    compile_all_with, compile_in, compile_with,
 };
-pub use config::{ConfigError, Link, NodeConfig, OnConflict, PlanConfig, PlansFile, parse_link};
+pub use config::{ConfigError, Link, NodeConfig, OnConflict, OnError, PlanConfig, PlansFile, parse_link};
 pub use describe::{
     ContractKey, DescribeOptions, EdgeDescription, KeyLineage, NodeDescription, PlanDescription, describe,
     short_type_name,

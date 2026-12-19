@@ -1,0 +1,2 @@
+error: plan `called_two_ends`: the paths ending at `audit` and `price` can both run in one call (after fork `start`), but a called plan ends once, with one set of outputs: join them before the end
+error: plan `called_two_ends`: output `price` is not engraved on every path to the end: the path through `audit` may not have it (engrave it on every path)

@@ -90,6 +90,29 @@ pub enum EngineError {
         /// Why.
         reason: &'static str,
     },
+    /// The plan is a called plan: only a `call` or `for_each` node runs it,
+    /// or [`Engine::call_with`].
+    #[error("plan `{0}` is a called plan (it has no terminal): only a `call` or `for_each` node can run it")]
+    CalledPlan(String),
+    /// [`Engine::call_with`] was given a served plan.
+    #[error("plan `{0}` is served (it has a terminal): run it with `call`")]
+    ServedPlan(String),
+    /// [`Engine::call_with`] was given inputs that don't match the plan's.
+    #[error("plan `{plan}`: {message}")]
+    Inputs {
+        /// Plan name.
+        plan: String,
+        /// What doesn't match.
+        message: String,
+    },
+    /// A called plan failed: a called plan has no terminal to answer for it.
+    #[error("plan `{plan}` failed: {error}")]
+    Failed {
+        /// Plan name.
+        plan: String,
+        /// The failure.
+        error: PlanError,
+    },
     /// The plan failed and its terminal node failed too.
     #[error("terminal node `{terminal}` failed ({message}) while handling: {error}")]
     TerminalFailed {
@@ -129,13 +152,30 @@ impl Snapshot {
         for warning in compiled.values().flat_map(|p| &p.warnings) {
             tracing::warn!(plan = %warning.plan, node = warning.node.as_deref().unwrap_or(""), "{}", warning.message);
         }
-        let plans: BTreeMap<String, Arc<ExecPlan>> = compiled
+        // Called plans first, so each plan's call nodes can point at theirs.
+        let mut pending: Vec<(String, CompiledPlan)> = compiled
             .into_iter()
-            .map(|(name, plan)| {
-                let plan: CompiledPlan = Arc::try_unwrap(plan).unwrap_or_else(|shared| (*shared).clone());
-                (name, Arc::new(ExecPlan::new(plan).with_slow_poll(slow.clone())))
-            })
+            .map(|(name, plan)| (name, Arc::try_unwrap(plan).unwrap_or_else(|shared| (*shared).clone())))
             .collect();
+        let mut plans: BTreeMap<String, Arc<ExecPlan>> = BTreeMap::new();
+        while !pending.is_empty() {
+            let before = pending.len();
+            let (ready, wait): (Vec<_>, Vec<_>) =
+                pending.into_iter().partition(|(_, plan)| plan.callees().all(|c| plans.contains_key(&**c)));
+            for (name, plan) in ready {
+                let exec = ExecPlan::new(plan).with_slow_poll(slow.clone()).with_callees(&plans);
+                plans.insert(name, Arc::new(exec));
+            }
+            pending = wait;
+            if pending.len() == before {
+                // Compilation rejects call cycles, so this doesn't happen.
+                return Err(Diagnostics(vec![Diagnostic {
+                    plan: pending.first().map(|(n, _)| n.clone()).unwrap_or_default(),
+                    node: None,
+                    message: "the calls form a cycle".into(),
+                }]));
+            }
+        }
         let plans = Arc::new(plans);
         let runner = Arc::new(SnapshotRunner { plans: plans.clone(), detached: detached.clone() });
         Ok(Self { version, plans, services, config_hash, runner })
@@ -154,6 +194,11 @@ impl PlanRunner for SnapshotRunner {
         Box::pin(async move {
             let exec =
                 self.plans.get(plan).cloned().ok_or_else(|| NodeError::internal(format!("unknown plan `{plan}`")))?;
+            if exec.compiled.is_called() {
+                return Err(NodeError::internal(format!(
+                    "plan `{plan}` is a called plan, which takes typed inputs: run it from a `call` or `for_each` node"
+                )));
+            }
             let span = cx.span().clone();
             exec::run(exec, cx, body, &self.detached)
                 .instrument(span)
@@ -295,6 +340,12 @@ impl Engine {
         self.current.load().plans.contains_key(plan)
     }
 
+    /// True when the current snapshot has a called plan of this name: one
+    /// only a `call` or `for_each` node runs, which no listener can serve.
+    pub fn has_called_plan(&self, plan: &str) -> bool {
+        self.current.load().plans.get(plan).is_some_and(|p| p.compiled.is_called())
+    }
+
     /// Shed requests that waited longer than `max` before starting (`None`: never).
     pub fn set_max_queue(&self, max: Option<std::time::Duration>) {
         let nanos = max.map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
@@ -344,16 +395,21 @@ impl Engine {
         required.extend(plans.into_iter().map(Into::into));
     }
 
-    /// Required plans missing from `plans`, as one diagnostic each.
+    /// Required plans missing from `plans`, or no longer served, as one
+    /// diagnostic each.
     fn missing_required(&self, plans: &BTreeMap<String, Arc<ExecPlan>>) -> Diagnostics {
         let required = self.required.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         required
             .iter()
-            .filter(|name| !plans.contains_key(*name))
-            .map(|name| Diagnostic {
-                plan: name.clone(),
-                node: None,
-                message: "is served by a listener, so the new configuration must keep it".into(),
+            .filter_map(|name| {
+                let message = match plans.get(name) {
+                    None => "is served by a listener, so the new configuration must keep it",
+                    Some(p) if p.compiled.is_called() => {
+                        "is served by a listener, so it must keep its terminal (a called plan can't be served)"
+                    }
+                    Some(_) => return None,
+                };
+                Some(Diagnostic { plan: name.clone(), node: None, message: message.into() })
             })
             .collect::<Vec<_>>()
             .into()
@@ -431,10 +487,71 @@ impl Engine {
         self.detached.reopen();
     }
 
+    /// Run a called plan with a value for each of its inputs, and return its
+    /// outputs by name, as a `call` node would. For tests and in-process
+    /// callers; values move by pointer, and are checked against the types
+    /// the plan's modules give its inputs.
+    pub async fn call_with(
+        &self,
+        plan: &str,
+        inputs: Vec<(String, forkline_core::Value)>,
+    ) -> Result<BTreeMap<String, forkline_core::Value>, EngineError> {
+        let snapshot = self.current.load_full();
+        let exec = snapshot.plans.get(plan).cloned().ok_or_else(|| EngineError::UnknownPlan(plan.to_owned()))?;
+        if !exec.compiled.is_called() {
+            return Err(EngineError::ServedPlan(plan.to_owned()));
+        }
+        let bad = |message: String| EngineError::Inputs { plan: plan.to_owned(), message };
+        let mut map = forkline_core::RequestMap::with_slots(exec.compiled.keys.len());
+        for (key, value) in inputs {
+            let Some(&(_, slot)) = exec.compiled.inputs.iter().find(|(k, _)| **k == *key) else {
+                return Err(bad(format!("it has no input `{key}`")));
+            };
+            let expected = exec.compiled.keys.info(slot).map(|k| (k.type_id, k.type_name));
+            if let Some((type_id, type_name)) = expected
+                && (*value).type_id() != type_id
+            {
+                return Err(bad(format!("input `{key}` is a `{type_name}`")));
+            }
+            map.set_raw(slot, Some(value));
+        }
+        if let Some((key, _)) = exec.compiled.inputs.iter().find(|(_, slot)| !map.contains(*slot)) {
+            return Err(bad(format!("input `{key}` is missing")));
+        }
+        map.clear_dirty();
+        let id = RequestId(self.next_request.fetch_add(1, Ordering::Relaxed));
+        let deadline = Instant::now() + exec.compiled.time_budget;
+        let span = tracing::info_span!("call", request_id = %id, plan = %exec.compiled.name);
+        let cx = Ctx::from_parts(CtxParts {
+            request_id: id,
+            plan: exec.compiled.name.clone(),
+            span: span.clone(),
+            deadline,
+            cancel: CancellationToken::new(),
+            env: RequestEnv::in_process(),
+            services: snapshot.services.clone(),
+            runner: Some(snapshot.runner.clone()),
+            depth: 0,
+        });
+        let out = exec::run_called(exec.clone(), cx, map)
+            .instrument(span)
+            .await
+            .map_err(|error| EngineError::Failed { plan: plan.to_owned(), error })?;
+        Ok(exec
+            .compiled
+            .outputs
+            .iter()
+            .filter_map(|(key, slot)| Some((key.to_string(), out.raw(*slot)?.clone())))
+            .collect())
+    }
+
     /// Run `plan` for one request.
     pub async fn call(&self, plan: &str, request: Request) -> Result<Reply, EngineError> {
         let snapshot = self.current.load_full();
         let exec = snapshot.plans.get(plan).cloned().ok_or_else(|| EngineError::UnknownPlan(plan.to_owned()))?;
+        if exec.compiled.is_called() {
+            return Err(EngineError::CalledPlan(plan.to_owned()));
+        }
         let Request { body, env } = request;
         let now = Instant::now();
         let budget_deadline = env.received_at + exec.compiled.time_budget;

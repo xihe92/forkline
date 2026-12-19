@@ -1,0 +1,1 @@
+error: plan `called_output_missing`: output `price` may be missing at the end: when `route` picks `express`, nothing on the way engraves it
