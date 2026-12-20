@@ -29,6 +29,20 @@ BIN=target/release
 GROUP="soak-$(date +%s)"
 mkdir -p "$OUT"
 
+# Keep the broker's disk small: a day at 1000 records/s is about 25 GB per
+# topic at Kafka's default 7-day retention. Keep 30 minutes, in 5-minute
+# segments (Kafka deletes whole segments only, so the segment size bounds
+# what stays past the retention).
+CONFIGS=$(command -v kafka-configs || command -v kafka-configs.sh || true)
+if [ -n "$CONFIGS" ]; then
+  for topic in soak-in soak-out; do
+    "$CONFIGS" --bootstrap-server "$BROKERS" --alter --entity-type topics --entity-name "$topic" \
+      --add-config retention.ms=1800000,segment.ms=300000 > /dev/null
+  done
+else
+  echo "note: kafka-configs isn't on the PATH, so the topics keep their retention"
+fi
+
 cat > "$OUT/server.toml" <<TOML
 [[kafka]]
 brokers = "$BROKERS"
