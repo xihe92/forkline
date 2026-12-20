@@ -1,4 +1,5 @@
-//! The `[[kafka]]` source: one consumer-group member per section.
+//! The `[[kafka]]` source: `consumers` consumer-group members per section
+//! (one by default).
 //!
 //! Each assigned partition gets its own queue from librdkafka, split off
 //! before the partition is assigned so none of its records reach the shared
@@ -7,7 +8,7 @@
 //! the partition's runs to finish, then commit, before the partition moves.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
@@ -47,8 +48,16 @@ impl Source for KafkaSource {
         let configs = KafkaSourceConfig::parse_all(section)?;
         let mut problems = Vec::new();
         let mut plans = Vec::new();
+        let mut groups = std::collections::BTreeSet::new();
         for config in &configs {
             problems.extend(config.problems());
+            if !groups.insert(config.group.as_str()) {
+                problems.push(format!(
+                    "group `{}` is in two `[[kafka]]` sections; write one section, with `consumers` for more \
+                     members",
+                    config.group
+                ));
+            }
             for (topic, plan) in &config.routes {
                 let at = format!("group `{}`, topic `{topic}`", config.group);
                 if !engine.has_plan(plan) {
@@ -84,13 +93,20 @@ impl Source for KafkaSource {
     fn start(&self, section: &toml::Value, engine: Arc<Engine>) -> Result<Arc<dyn RunningSource>, String> {
         let configs = KafkaSourceConfig::parse_all(section).map_err(|p| p.join("; "))?;
         let runtime = tokio::runtime::Handle::try_current().map_err(|e| e.to_string())?;
-        let groups =
-            configs.into_iter().map(|c| Group::new(c, engine.clone(), runtime.clone())).collect::<Result<_, _>>()?;
+        let mut groups = Vec::new();
+        for config in configs {
+            let dead_letter = dead_letter_producer(&config)?;
+            let levels: Arc<[Levels]> = (0..config.consumers.max(1)).map(|_| Levels::default()).collect();
+            for member in 0..levels.len() {
+                let parts = Parts { member, levels: levels.clone(), dead_letter: dead_letter.clone() };
+                groups.push(Group::new(config.clone(), parts, engine.clone(), runtime.clone())?);
+            }
+        }
         Ok(Arc::new(Running { groups }))
     }
 }
 
-/// Every `[[kafka]]` section, started.
+/// Every `[[kafka]]` section's members, started.
 struct Running {
     groups: Vec<Group>,
 }
@@ -115,7 +131,7 @@ impl RunningSource for Running {
 
 type Kafka = StreamConsumer<GroupContext>;
 
-/// One `[[kafka]]` section.
+/// One member of a `[[kafka]]` section: one consumer.
 #[derive(Clone)]
 struct Group {
     shared: Arc<Shared>,
@@ -136,6 +152,35 @@ pub(crate) struct Shared {
     drain_ms: AtomicU64,
     /// The latest lag per partition, from librdkafka's statistics.
     lag: Mutex<BTreeMap<(String, i32), i64>>,
+    /// This member's place among its section's members.
+    member: usize,
+    /// Every member's levels, so the section's gauges show their sum.
+    levels: Arc<[Levels]>,
+}
+
+/// One member's records in flight and partitions paused.
+#[derive(Default)]
+struct Levels {
+    in_flight: AtomicUsize,
+    paused: AtomicUsize,
+}
+
+/// What a section's members share, and which member this is.
+struct Parts {
+    member: usize,
+    levels: Arc<[Levels]>,
+    dead_letter: Option<KafkaProducer>,
+}
+
+/// The section's dead-letter producer, shared by its members.
+fn dead_letter_producer(config: &KafkaSourceConfig) -> Result<Option<KafkaProducer>, String> {
+    if config.dead_letter.is_none() {
+        return Ok(None);
+    }
+    let client = config.client.iter().filter(|(k, _)| shared_setting(k)).map(|(k, v)| (k.clone(), v.clone()));
+    let settings =
+        crate::producer::ProducerSettings { brokers: config.brokers.clone(), producers: 1, client: client.collect() };
+    KafkaProducer::new(&format!("{} dead letters", config.group), &settings).map(Some)
 }
 
 /// One assigned partition's lane.
@@ -223,20 +268,13 @@ fn shared_setting(key: &str) -> bool {
 }
 
 impl Group {
-    fn new(config: KafkaSourceConfig, engine: Arc<Engine>, runtime: tokio::runtime::Handle) -> Result<Self, String> {
-        let dead_letter = match &config.dead_letter {
-            None => None,
-            Some(_) => {
-                let client =
-                    config.client.iter().filter(|(k, _)| shared_setting(k)).map(|(k, v)| (k.clone(), v.clone()));
-                let settings = crate::producer::ProducerSettings {
-                    brokers: config.brokers.clone(),
-                    producers: 1,
-                    client: client.collect(),
-                };
-                Some(KafkaProducer::new(&format!("{} dead letters", config.group), &settings)?)
-            }
-        };
+    fn new(
+        config: KafkaSourceConfig,
+        parts: Parts,
+        engine: Arc<Engine>,
+        runtime: tokio::runtime::Handle,
+    ) -> Result<Self, String> {
+        let Parts { member, levels, dead_letter } = parts;
         let routes = config.routes.iter().map(|(t, p)| (t.clone(), Arc::from(p.as_str()))).collect();
         let shared = Arc::new(Shared {
             routes,
@@ -247,6 +285,8 @@ impl Group {
             dead_letter,
             drain_ms: AtomicU64::new(30_000),
             lag: Mutex::default(),
+            member,
+            levels,
             config,
         });
         let mut client = ClientConfig::new();
@@ -273,14 +313,19 @@ impl Group {
         self.shared.drain_ms.store(u64::try_from(drain.as_millis()).unwrap_or(u64::MAX), AtomicOrdering::Relaxed);
         let topics: Vec<&str> = self.shared.config.routes.keys().map(String::as_str).collect();
         self.consumer.subscribe(&topics).map_err(|e| format!("group `{group}`: cannot subscribe: {e}"))?;
-        tracing::info!(%group, topics = ?topics, "kafka source started");
+        let member = self.shared.member;
+        tracing::info!(%group, member, topics = ?topics, "kafka source started");
 
         // The group's events and rebalances, on a thread of their own.
         let events_stop = CancellationToken::new();
         let events = {
             let (consumer, shared, stop) = (self.consumer.clone(), self.shared.clone(), events_stop.clone());
             std::thread::Builder::new()
-                .name(format!("kafka-{group}"))
+                .name(if self.shared.levels.len() > 1 {
+                    format!("kafka-{group}-{member}")
+                } else {
+                    format!("kafka-{group}")
+                })
                 .spawn(move || serve_events(&consumer, &shared, &stop))
                 .map_err(|e| format!("group `{group}`: cannot start its thread: {e}"))?
         };
@@ -360,6 +405,7 @@ impl Group {
         serde_json::json!({
             "kind": "kafka",
             "group": self.shared.config.group,
+            "member": self.shared.member,
             "brokers": self.shared.config.brokers,
             "routes": self.shared.config.routes,
             "partitions": partitions,
@@ -531,7 +577,11 @@ impl Shared {
                 let _ = tpl.add_partition_offset(topic, *partition, Offset::Offset(offset));
             }
         }
-        metrics::levels(&self.config.group, in_flight, paused);
+        let mine = &self.levels[self.member];
+        mine.in_flight.store(in_flight, AtomicOrdering::Relaxed);
+        mine.paused.store(paused, AtomicOrdering::Relaxed);
+        let sum = |f: fn(&Levels) -> &AtomicUsize| self.levels.iter().map(|l| f(l).load(AtomicOrdering::Relaxed)).sum();
+        metrics::levels(&self.config.group, sum(|l| &l.in_flight), sum(|l| &l.paused));
         if tpl.count() == 0 {
             return;
         }

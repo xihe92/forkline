@@ -134,3 +134,17 @@ fn record_mode_runs_served_plans_and_batch_mode_called_plans_taking_records() {
     let e = check("ghost", true).unwrap_err();
     assert!(e[0].contains("unknown plan `ghost`"), "{e:?}");
 }
+
+#[test]
+fn a_group_may_have_one_section_only() {
+    let section = |group: &str| {
+        format!("[[kafka]]\nbrokers = \"b:9092\"\ngroup = \"{group}\"\nroutes = {{ t = \"served\" }}\nconsumers = 3\n")
+    };
+    let check = |text: String| {
+        let table: toml::Table = toml::from_str(&text).unwrap();
+        forkline_kafka::source().check(&table["kafka"], &engine())
+    };
+    assert!(check(section("a") + &section("b")).is_ok());
+    let e = check(section("a") + &section("a")).unwrap_err();
+    assert_eq!(e, ["group `a` is in two `[[kafka]]` sections; write one section, with `consumers` for more members"]);
+}

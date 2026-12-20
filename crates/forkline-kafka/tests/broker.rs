@@ -354,6 +354,72 @@ async fn members_joining_and_leaving_lose_nothing_and_keep_each_partitions_order
     assert_eq!(committed(&brokers, &group, &topic, 6), [per_partition; 6]);
 }
 
+/// The partitions each member of a started source owns, by member.
+fn owned(running: &Arc<dyn RunningSource>) -> Vec<Vec<i64>> {
+    let described = running.describe();
+    described
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["partitions"].as_array().unwrap().iter().map(|p| p["partition"].as_i64().unwrap()).collect())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn consumers_split_the_partitions_and_each_record_runs_once() {
+    let brokers = need_broker!();
+    let (topic, group) = (unique("consumers"), unique("g"));
+    create_topic(&brokers, &topic, 6).await;
+    let log = Arc::new(Log::default());
+    let extra = "consumers = 3\n";
+    let source = start(&section(&brokers, &group, &topic, extra), engine("a", &log), Duration::from_secs(10));
+    // Three members of the group, settling on two partitions each.
+    wait_for(60, "two partitions per member", || {
+        let owned = owned(&source.running);
+        owned.len() == 3 && owned.iter().all(|p| p.len() == 2)
+    })
+    .await;
+    let mut all = owned(&source.running).concat();
+    all.sort_unstable();
+    assert_eq!(all, [0, 1, 2, 3, 4, 5], "each partition has one owner");
+    let described = source.running.describe();
+    let members: Vec<u64> = described.as_array().unwrap().iter().map(|m| m["member"].as_u64().unwrap()).collect();
+    assert_eq!(members, [0, 1, 2]);
+
+    produce(&brokers, &topic, &records(6, 20, |_, _| "slow:5".into())).await;
+    wait_for(60, "120 records", || log.offsets().len() == 120).await;
+    source.stop().await;
+    assert_eq!(log.all().len(), 120, "no record ran twice");
+    assert_eq!(committed(&brokers, &group, &topic, 6), [20; 6]);
+    for p in 0..6 {
+        let mine: Vec<Seen> = log.all().into_iter().filter(|s| s.partition == p).collect();
+        assert!(mine.windows(2).all(|w| w[0].offset < w[1].offset && w[0].end <= w[1].start), "partition {p}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_gauges_count_every_member_of_a_section() {
+    let brokers = need_broker!();
+    let (topic, group) = (unique("gauges"), unique("g"));
+    create_topic(&brokers, &topic, 4).await;
+    produce(&brokers, &topic, &records(4, 10, |_, _| "slow:300".into())).await;
+    let log = Arc::new(Log::default());
+    let extra = "consumers = 2\nmax_in_flight = 2\n";
+    let source = start(&section(&brokers, &group, &topic, extra), engine("a", &log), Duration::ZERO);
+    let mut registry = prometheus_client::registry::Registry::default();
+    forkline_kafka::source().register_metrics(&mut registry);
+    // Every partition, across both members, pauses at two records.
+    let want = format!("forkline_kafka_paused_partitions{{source=\"{group}\"}} 4");
+    wait_for(60, "four paused partitions in the gauge", || {
+        let mut text = String::new();
+        prometheus_client::encoding::text::encode(&mut text, &registry).unwrap();
+        text.contains(&want)
+    })
+    .await;
+    assert_eq!(owned(&source.running).iter().map(Vec::len).collect::<Vec<_>>(), [2, 2]);
+    source.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ordering_by_key_keeps_each_keys_order_and_runs_keys_in_parallel() {
     let brokers = need_broker!();

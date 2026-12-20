@@ -4,6 +4,7 @@
 brokers  = "kafka-1:9092,kafka-2:9092"   # bootstrap brokers
 group    = "order-service"               # consumer group
 routes   = { "orders" = "process_order" } # topic = plan
+consumers = 1                             # group members in this process
 ordering = "partition"                    # partition | key | none
 max_in_flight = 256                       # fetched, not finished, per partition
 commit_interval_ms = 1000

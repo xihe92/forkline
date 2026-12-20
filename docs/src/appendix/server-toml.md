@@ -110,6 +110,7 @@ Only in a server built with the Kafka source (see
 | `brokers` | string | required | Bootstrap brokers, `host:port,host:port` |
 | `group` | string | required | Consumer group |
 | `routes` | table | required | Topic to plan |
+| `consumers` | integer | `1` | Group members this process runs for the section; see [How many consumers](../kafka/consuming.md#how-many-consumers) |
 | `ordering` | `"partition"`, `"key"` or `"none"` | `"partition"` | One record per partition at a time; one per key; or up to `max_in_flight` at once |
 | `max_in_flight` | integer | `256` | Records fetched and not finished, per partition, before the partition is paused |
 | `commit_interval_ms` | integer | `1000` | How often finished offsets are committed |

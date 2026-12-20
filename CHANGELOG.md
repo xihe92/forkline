@@ -5,12 +5,15 @@
 ### Kafka: a source that runs a plan per record, and a producer
 
 The new `forkline-kafka` crate adds a source, `[[kafka]]` in `server.toml`:
-one consumer-group member that runs a plan per record, as a listener runs
+one consumer-group member (or `consumers` of them) that runs a plan per record, as a listener runs
 one per request.
 
 - One Tokio task per assigned partition, fed by the partition's own
   librdkafka queue. `ordering` is `partition` (one record at a time,
   default), `key` (one per key, keys in parallel) or `none`.
+- `consumers = N` runs N group members for a section in one process, for
+  when fetching is the limit (one by default); a group may have one section
+  only.
 - Offsets are committed after the plan succeeded, the lowest unfinished
   offset per partition, every `commit_interval_ms` and before a partition
   moves: delivery is at least once. Records carry their topic, partition,

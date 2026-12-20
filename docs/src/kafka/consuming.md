@@ -67,6 +67,42 @@ overlap:
 | `key` | One at a time per key, in offset order per key; different keys at once | Order matters per key (an account, an order id), and a partition holds many keys |
 | `none` | Up to `max_in_flight` at once | Order doesn't matter |
 
+## How many consumers
+
+A `[[kafka]]` section runs one consumer by default: one member of the group,
+with its own connections to the brokers, its own fetching, and its own
+thread for the group's rebalances and statistics. One consumer already runs
+every partition it owns in parallel, one task each, so to process more at
+once you usually add **partitions** (the most records that run at once, with
+`ordering = "partition"`), **instances** of the server, or relax
+`ordering`; not consumers.
+
+`consumers = N` runs N members of the group in the process instead, and
+Kafka splits the section's partitions between them. It helps when fetching
+is the limit rather than the plans: very many small records, or records
+compressed with gzip or zstd, where each consumer decompresses on one
+librdkafka thread per broker. Before raising it, check that a
+`rdk:broker` thread is busy while the worker threads are not. What each
+member costs:
+
+- **Rebalances:** each member is one more in the group. Starting or
+  stopping a server moves partitions for N members at once, and stopping
+  one member's partitions can pass to another member in the same process
+  while it shuts down.
+- **Idle members:** partitions are split between all members of the group,
+  across every instance. With 6 partitions, 3 instances and `consumers = 3`,
+  3 of the 9 members get nothing.
+- **Resources:** N sets of connections, librdkafka threads, heartbeats
+  and commits.
+
+The members share the section's settings, plans and dead-letter producer;
+`max_in_flight` applies to each partition, whichever member owns it. A group
+is written once: two sections with the same `group` are refused, since
+`consumers` says it in one place. `/admin/sources` lists each member, with
+its number (`member`) and the partitions it owns; the
+`forkline_kafka_in_flight` and `forkline_kafka_paused_partitions` gauges add
+up every member of the section.
+
 ## Offsets and at-least-once delivery
 
 A record's offset is committed only after its plan succeeded, including the
@@ -139,7 +175,7 @@ show each partition's lag. Plan and node metrics work as for HTTP. `GET
 | --- | --- |
 | A binding's `destination` and `group` | `routes` and `group` in `[[kafka]]` |
 | The `Function` or `Consumer` bean | The plan the topic routes to |
-| Container `concurrency` | One task per assigned partition, always |
+| Container `concurrency` | One task per assigned partition, always; `consumers` for more members per process, rarely needed |
 | `DefaultErrorHandler` with an `ExponentialBackOff` | `retry` |
 | `DeadLetterPublishingRecoverer` | `dead_letter`, with `forkline-error-*` headers |
 | `AckMode.RECORD` | Offsets committed once the plan succeeded, every `commit_interval_ms` |

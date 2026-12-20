@@ -64,6 +64,12 @@ pub struct KafkaSourceConfig {
     pub group: String,
     /// Topic to plan.
     pub routes: BTreeMap<String, String>,
+    /// Consumers (group members) this process runs for the section, each
+    /// with its own connections, fetching and group thread (default 1). One
+    /// already runs every partition it owns in parallel; more help only when
+    /// fetching is the limit, and each is one more member in rebalances.
+    #[serde(default = "default_consumers")]
+    pub consumers: usize,
     /// How records of one partition may overlap.
     #[serde(default)]
     pub ordering: Ordering,
@@ -86,6 +92,10 @@ pub struct KafkaSourceConfig {
     /// More librdkafka consumer settings, passed as they are.
     #[serde(default)]
     pub client: BTreeMap<String, String>,
+}
+
+fn default_consumers() -> usize {
+    1
 }
 
 fn default_max_in_flight() -> usize {
@@ -137,6 +147,9 @@ impl KafkaSourceConfig {
         if self.routes.is_empty() {
             problems.push(format!("{at}: `routes` names no topic"));
         }
+        if self.consumers == 0 {
+            problems.push(format!("{at}: `consumers` must be at least 1"));
+        }
         if self.max_in_flight == 0 {
             problems.push(format!("{at}: `max_in_flight` must be at least 1"));
         }
@@ -182,12 +195,13 @@ mod tests {
     fn defaults_and_problems() {
         let all = parse("[[kafka]]\nbrokers = \"b:9092\"\ngroup = \"g\"\nroutes = { orders = \"p\" }\n").unwrap();
         let c = &all[0];
-        assert_eq!((c.ordering, c.max_in_flight, c.commit_interval_ms), (Ordering::Partition, 256, 1000));
+        assert_eq!((c.consumers, c.ordering, c.max_in_flight), (1, Ordering::Partition, 256));
+        assert_eq!(c.commit_interval_ms, 1000);
         assert_eq!(c.retry, Retry { attempts: 3, backoff_ms: 200, max_backoff_ms: 5000 });
         assert!(c.problems().is_empty());
 
         let all = parse(
-            "[[kafka]]\nbrokers = \"\"\ngroup = \"g\"\nroutes = { orders = \"p\" }\nmax_in_flight = 0\n\
+            "[[kafka]]\nbrokers = \"\"\ngroup = \"g\"\nroutes = { orders = \"p\" }\nmax_in_flight = 0\nconsumers = 0\n\
              retry = { attempts = 0, backoff_ms = 9, max_backoff_ms = 1 }\ndead_letter = \"orders\"\n\
              client = { \"group.id\" = \"x\" }\n",
         )
@@ -195,6 +209,7 @@ mod tests {
         let p = all[0].problems();
         for want in [
             "`brokers` is empty",
+            "`consumers`",
             "`max_in_flight`",
             "`retry.attempts`",
             "longer than",
