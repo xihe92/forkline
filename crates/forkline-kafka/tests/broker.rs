@@ -205,7 +205,19 @@ fn committed(brokers: &str, group: &str, topic: &str, partitions: i32) -> Vec<i6
     for p in 0..partitions {
         tpl.add_partition(topic, p);
     }
-    let got = consumer.committed_offsets(tpl, Duration::from_secs(10)).unwrap();
+    // A new broker answers `NotCoordinator` while it sets up its offsets
+    // topic; ask again.
+    let until = std::time::Instant::now() + Duration::from_secs(60);
+    let got = loop {
+        match consumer.committed_offsets(tpl.clone(), Duration::from_secs(10)) {
+            Ok(got) => break got,
+            Err(e) if std::time::Instant::now() < until => {
+                eprintln!("asking for the committed offsets again: {e}");
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            Err(e) => panic!("committed offsets: {e}"),
+        }
+    };
     (0..partitions)
         .map(|p| match got.find_partition(topic, p).map(|e| e.offset()) {
             Some(Offset::Offset(o)) => o,

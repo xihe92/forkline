@@ -221,9 +221,10 @@ impl ConsumerContext for GroupContext {
         }
     }
 
-    fn commit_callback(&self, result: KafkaResult<()>, _offsets: &TopicPartitionList) {
+    fn commit_callback(&self, result: KafkaResult<()>, offsets: &TopicPartitionList) {
         if let Err(e) = &result {
             tracing::warn!(group = %self.0.config.group, error = %e, "kafka commit failed");
+            self.0.commit_failed(offsets);
         }
         metrics::commit(&self.0.config.group, result.is_ok());
     }
@@ -600,6 +601,20 @@ impl Shared {
         if let Err(e) = consumer.commit(&tpl, mode) {
             tracing::warn!(group = %self.config.group, error = %e, "kafka commit failed");
             metrics::commit(&self.config.group, false);
+            self.commit_failed(&tpl);
+        }
+    }
+
+    /// A commit of `tpl` failed: its partitions still here commit again at
+    /// the next interval, even if nothing more finishes.
+    fn commit_failed(&self, tpl: &TopicPartitionList) {
+        let lanes = self.lanes();
+        for e in tpl.elements() {
+            if let (Offset::Offset(offset), Some(lane)) =
+                (e.offset(), lanes.get(&(e.topic().to_owned(), e.partition())))
+            {
+                lane.state.tracker().commit_failed(offset);
+            }
         }
     }
 

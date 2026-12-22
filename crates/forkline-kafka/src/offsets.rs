@@ -49,6 +49,14 @@ impl OffsetTracker {
         })
     }
 
+    /// Committing `offset` failed: unless a later offset was handed out
+    /// since, the next [`take_commit`](Self::take_commit) hands it out again.
+    pub(crate) fn commit_failed(&mut self, offset: i64) {
+        if self.committed == Some(offset) {
+            self.committed = None;
+        }
+    }
+
     /// The last offset [`take_commit`](Self::take_commit) handed out.
     pub(crate) fn committed(&self) -> Option<i64> {
         self.committed
@@ -107,5 +115,22 @@ mod tests {
         assert_eq!(t.take_commit(), None, "5 still holds it back");
         t.finish(5);
         assert_eq!((t.take_commit(), t.committed()), (Some(7), Some(7)));
+    }
+
+    #[test]
+    fn a_failed_commit_is_handed_out_again() {
+        let mut t = OffsetTracker::default();
+        t.start(5);
+        t.finish(5);
+        assert_eq!(t.take_commit(), Some(6));
+        t.commit_failed(6);
+        assert_eq!(t.take_commit(), Some(6), "again, though nothing moved");
+        assert_eq!(t.take_commit(), None);
+        // A failure of an older commit doesn't undo a newer one.
+        t.start(6);
+        t.finish(6);
+        assert_eq!(t.take_commit(), Some(7));
+        t.commit_failed(6);
+        assert_eq!(t.take_commit(), None);
     }
 }
