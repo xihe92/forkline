@@ -126,6 +126,12 @@ the consumer stops fetching it until it is down to half. Kafka records are
 never refused: admission control's limits apply to listeners, and a full
 server pauses its partitions instead.
 
+So a partition's memory is about `max_in_flight` records, plus what
+librdkafka was fetching when the partition paused: one fetch, up to 1 MiB
+by default (`fetch.message.max.bytes` in `client`). `max_in_flight` counts
+records, not bytes, so lower it for large records: at 1 MB a record, 256
+in flight is 256 MB a partition.
+
 ## Failures and dead letters
 
 A failed run (an error reply, a timeout, a panic) is tried again, up to
@@ -167,7 +173,9 @@ The `forkline_kafka_*` [metrics](../appendix/metrics.md#kafka-with-the-kafka-sou
 count records by outcome, retries, dead letters, commits and rebalances, and
 show each partition's lag. Plan and node metrics work as for HTTP. `GET
 /admin/sources` lists each source's partitions, with their state (`running`,
-`paused` or `stopped`), committed offset, records in flight and lag.
+`paused` or `stopped`), committed offset, records in flight, lag, and the
+bytes librdkafka has fetched ahead and the lane hasn't taken yet
+(`prefetched_bytes`).
 
 ## If you know Spring Cloud Stream
 

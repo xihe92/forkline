@@ -22,6 +22,8 @@ one per request.
   are retried with exponential backoff (`retry`); after the last attempt a
   record goes to `dead_letter` with `forkline-error-*` headers, or the
   partition stops, and `/readyz` and `/admin/sources` say so.
+  `/admin/sources` shows each partition's state, committed offset, records
+  in flight, lag and bytes fetched ahead.
 - Cooperative-sticky rebalances; a revoked partition drains and commits
   before it moves. Shutdown pauses, drains, commits and leaves the group.
 - A `kafka` service kind (several producers, per-key order), a `Publish`

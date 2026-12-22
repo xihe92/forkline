@@ -150,8 +150,9 @@ pub(crate) struct Shared {
     pub(crate) dead_letter: Option<KafkaProducer>,
     /// The drain timeout, in milliseconds, set when the server starts it.
     drain_ms: AtomicU64,
-    /// The latest lag per partition, from librdkafka's statistics.
-    lag: Mutex<BTreeMap<(String, i32), i64>>,
+    /// The latest lag and prefetched bytes per partition, from librdkafka's
+    /// statistics.
+    lag: Mutex<BTreeMap<(String, i32), (i64, u64)>>,
     /// This member's place among its section's members.
     member: usize,
     /// Every member's levels, so the section's gauges show their sum.
@@ -203,7 +204,7 @@ impl ClientContext for GroupContext {
                     continue;
                 }
                 let value = p.consumer_lag.max(0);
-                lag.insert((topic.clone(), *partition), value);
+                lag.insert((topic.clone(), *partition), (value, p.fetchq_size));
                 metrics::lag(&self.0.config.group, topic, *partition, value);
             }
         }
@@ -261,6 +262,28 @@ impl Flow for PartitionFlow {
     }
 }
 
+/// How many records a partition's lane may hold: a batch can fill only if
+/// the lane may hold that many records.
+fn lane_max_in_flight(config: &KafkaSourceConfig) -> usize {
+    config.batch.map_or(config.max_in_flight, |b| config.max_in_flight.max(b.max_records))
+}
+
+/// The consumer's librdkafka settings: Forkline's own, then `client`.
+fn client_config(config: &KafkaSourceConfig) -> ClientConfig {
+    let mut client = ClientConfig::new();
+    client
+        .set("bootstrap.servers", &config.brokers)
+        .set("group.id", &config.group)
+        .set("enable.auto.commit", "false")
+        .set("enable.auto.offset.store", "false")
+        .set("partition.assignment.strategy", "cooperative-sticky")
+        .set("statistics.interval.ms", "5000");
+    for (k, v) in &config.client {
+        client.set(k, v);
+    }
+    client
+}
+
 /// librdkafka settings only producers use, copied to the dead-letter
 /// producer from `client`: connection and security.
 fn shared_setting(key: &str) -> bool {
@@ -289,18 +312,7 @@ impl Group {
             levels,
             config,
         });
-        let mut client = ClientConfig::new();
-        client
-            .set("bootstrap.servers", &shared.config.brokers)
-            .set("group.id", &shared.config.group)
-            .set("enable.auto.commit", "false")
-            .set("enable.auto.offset.store", "false")
-            .set("partition.assignment.strategy", "cooperative-sticky")
-            .set("statistics.interval.ms", "5000");
-        for (k, v) in &shared.config.client {
-            client.set(k, v);
-        }
-        let consumer: Kafka = client
+        let consumer: Kafka = client_config(&shared.config)
             .create_with_context(GroupContext(shared.clone()))
             .map_err(|e| format!("group `{}`: cannot create the consumer: {e}", shared.config.group))?;
         let consumer = Arc::new(consumer);
@@ -397,7 +409,8 @@ impl Group {
                     "state": state,
                     "committed": tracker.committed(),
                     "in_flight": tracker.in_flight(),
-                    "lag": lag.get(&(topic.clone(), *partition)),
+                    "lag": lag.get(&(topic.clone(), *partition)).map(|l| l.0),
+                    "prefetched_bytes": lag.get(&(topic.clone(), *partition)).map(|l| l.1),
                     "stopped_because": lane.state.stopped(),
                 })
             })
@@ -480,8 +493,7 @@ impl Shared {
         let flow: Arc<dyn Flow> =
             Arc::new(PartitionFlow { consumer: Arc::downgrade(consumer), topic: topic.clone(), partition });
         // A batch can fill only if the lane may hold that many records.
-        let max_in_flight =
-            self.config.batch.map_or(self.config.max_in_flight, |b| self.config.max_in_flight.max(b.max_records));
+        let max_in_flight = lane_max_in_flight(&self.config);
         let config = LaneConfig { ordering: self.config.ordering, max_in_flight, batch: self.config.batch };
         let shared = self.clone();
         let topic_name: Arc<str> = Arc::from(topic.as_str());

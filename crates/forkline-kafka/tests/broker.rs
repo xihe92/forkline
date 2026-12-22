@@ -535,6 +535,46 @@ async fn a_slow_plan_pauses_its_partition_at_max_in_flight() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pausing_keeps_what_is_fetched_ahead_to_about_one_fetch() {
+    let brokers = need_broker!();
+    let (topic, group) = (unique("prefetch"), unique("g"));
+    create_topic(&brokers, &topic, 1).await;
+    // A 20 MB backlog on one partition, in 10 kB records.
+    let value = format!("{}slow:1000", "x".repeat(10_000));
+    let producer: FutureProducer = ClientConfig::new().set("bootstrap.servers", &brokers).create().unwrap();
+    let sends = (0..2000).map(|_| {
+        producer.send(FutureRecord::<str, str>::to(&topic).partition(0).payload(&value), Duration::from_secs(30))
+    });
+    for sent in futures_util::future::join_all(sends).await {
+        sent.unwrap();
+    }
+    let text = format!(
+        "[[kafka]]\nbrokers = \"{brokers}\"\ngroup = \"{group}\"\nroutes = {{ \"{topic}\" = \"consume\" }}\n\
+         max_in_flight = 2\nclient = {{ \"auto.offset.reset\" = \"earliest\", \"statistics.interval.ms\" = \"200\" }}\n"
+    );
+    let mut table: toml::Table = toml::from_str(&text).unwrap();
+    let log = Arc::new(Log::default());
+    let source = start(&table.remove("kafka").unwrap(), engine("a", &log), Duration::ZERO);
+    let prefetched = || source.running.describe()[0]["partitions"][0]["prefetched_bytes"].as_u64();
+    wait_for(30, "the pause and a statistics report", || {
+        source.running.describe()[0]["partitions"][0]["state"] == "paused" && prefetched().is_some()
+    })
+    .await;
+    // The lane takes records as they come until it holds `max_in_flight`,
+    // then pauses the partition: librdkafka holds at most what it was
+    // fetching then (a fetch is up to 1 MiB per partition), however large
+    // its own limit (`queued.max.messages.kbytes`, 64 MiB per partition).
+    let mut most = 0;
+    for _ in 0..30 {
+        most = most.max(prefetched().unwrap_or(0));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    println!("at most {most} bytes fetched ahead");
+    assert!(most <= 3 << 20, "{most} bytes fetched ahead of a paused partition");
+    source.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn shutdown_lets_the_runs_finish_and_commits_them() {
     let brokers = need_broker!();
     let (topic, group) = (unique("drain"), unique("g"));
