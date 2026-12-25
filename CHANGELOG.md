@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.0-rc.3 (2026-12-25)
 
 ### Kafka: a source that runs a plan per record, and a producer
 

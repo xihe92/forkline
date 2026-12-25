@@ -4,7 +4,7 @@ members = ["crates/*", "examples/*", "docs/snippets"]
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
@@ -15,15 +15,15 @@ keywords = ["workflow", "dag", "pipeline", "http", "grpc"]
 categories = ["web-programming::http-server", "asynchronous", "network-programming"]
 
 [workspace.dependencies]
-forkline = { path = "crates/forkline", version = "=1.0.0-rc.2" }
-forkline-core = { path = "crates/forkline-core", version = "=1.0.0-rc.2" }
-forkline-engine = { path = "crates/forkline-engine", version = "=1.0.0-rc.2" }
-forkline-kafka = { path = "crates/forkline-kafka", version = "=1.0.0-rc.2" }
-forkline-macros = { path = "crates/forkline-macros", version = "=1.0.0-rc.2" }
-forkline-plan = { path = "crates/forkline-plan", version = "=1.0.0-rc.2" }
-forkline-server = { path = "crates/forkline-server", version = "=1.0.0-rc.2" }
-forkline-services = { path = "crates/forkline-services", version = "=1.0.0-rc.2" }
-forkline-testkit = { path = "crates/forkline-testkit", version = "=1.0.0-rc.2" }
+forkline = { path = "crates/forkline", version = "=1.0.0-rc.3" }
+forkline-core = { path = "crates/forkline-core", version = "=1.0.0-rc.3" }
+forkline-engine = { path = "crates/forkline-engine", version = "=1.0.0-rc.3" }
+forkline-kafka = { path = "crates/forkline-kafka", version = "=1.0.0-rc.3" }
+forkline-macros = { path = "crates/forkline-macros", version = "=1.0.0-rc.3" }
+forkline-plan = { path = "crates/forkline-plan", version = "=1.0.0-rc.3" }
+forkline-server = { path = "crates/forkline-server", version = "=1.0.0-rc.3" }
+forkline-services = { path = "crates/forkline-services", version = "=1.0.0-rc.3" }
+forkline-testkit = { path = "crates/forkline-testkit", version = "=1.0.0-rc.3" }
 
 arc-swap = "1"
 axum = "0.8"

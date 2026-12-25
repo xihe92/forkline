@@ -44,7 +44,7 @@ feature of `forkline-server`:
 
 ```toml
 [dependencies]
-forkline-server = { version = "1.0.0-rc.2", features = ["jemalloc"] }
+forkline-server = { version = "1.0.0-rc.3", features = ["jemalloc"] }
 ```
 
 It adds three metrics:

@@ -16,13 +16,13 @@ Forkline is on crates.io. Add the crates you use to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-forkline = "1.0.0-rc.2"
-forkline-server = "1.0.0-rc.2"
-forkline-services = "1.0.0-rc.2"   # HTTP and gRPC clients
-forkline-kafka = "1.0.0-rc.2"      # only for Kafka; see below
+forkline = "1.0.0-rc.3"
+forkline-server = "1.0.0-rc.3"
+forkline-services = "1.0.0-rc.3"   # HTTP and gRPC clients
+forkline-kafka = "1.0.0-rc.3"      # only for Kafka; see below
 
 [dev-dependencies]
-forkline-testkit = "1.0.0-rc.2"
+forkline-testkit = "1.0.0-rc.3"
 ```
 
 Use the same version for every `forkline` crate: they are released together.

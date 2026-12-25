@@ -50,7 +50,7 @@ links = [
 - Prometheus metrics, JSON logs, OTLP traces, optional jemalloc statistics
 - A test kit for modules, and plan checks that run from `cargo test`
 
-Status: release candidate 1.0.0-rc.2; see [CHANGELOG.md](CHANGELOG.md).
+Status: release candidate 1.0.0-rc.3; see [CHANGELOG.md](CHANGELOG.md).
 
 ## Using it
 
@@ -58,8 +58,8 @@ Forkline is on [crates.io](https://crates.io/crates/forkline):
 
 ```toml
 [dependencies]
-forkline = "1.0.0-rc.2"
-forkline-server = "1.0.0-rc.2"
+forkline = "1.0.0-rc.3"
+forkline-server = "1.0.0-rc.3"
 ```
 
 [Building your server](https://xihe92.github.io/forkline/server/building.html)
