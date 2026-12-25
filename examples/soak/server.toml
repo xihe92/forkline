@@ -1,0 +1,13 @@
+[[http]]
+addr = "127.0.0.1:8080"
+routes = { "/quote" = "quote", "/full" = "full", "/soak/stats" = "stats" }
+
+[[grpc]]
+addr = "127.0.0.1:18182"
+methods = { Stock = "stock" }
+
+[pools.cpu]
+threads = 2
+
+[admin]
+addr = "127.0.0.1:9090"

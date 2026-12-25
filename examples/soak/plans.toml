@@ -1,0 +1,134 @@
+# The soak's plans. `quote` is the orders example's, unchanged (a test
+# keeps them equal); `full` uses every plan feature on every request and
+# checks its own answer. See src/lib.rs for the graph.
+
+[plans.quote]
+root = "decode"
+terminal = "error"
+time_budget_ms = 80
+on_conflict = "error"
+links = [
+  "decode -> price", "decode -> route",
+  "route -> standard : standard", "route -> express : express",
+  "standard -> eta", "express -> eta",
+  "price -> total", "eta -> total",
+  "total -> reply",
+]
+
+[plans.quote.nodes]
+decode   = { module = "OrderDecoder" }
+price    = { module = "Pricing", config = { service = "prices" } }
+route    = { module = "ByDelivery" }
+standard = { module = "Shipping", config = { service = "shipping", speed = "standard" } }
+express  = { module = "Shipping", config = { service = "shipping", speed = "express" } }
+eta      = { module = "Eta" }
+total    = { module = "Total" }
+reply    = { module = "QuoteEncoder" }
+error    = { module = "ErrorEncoder" }
+
+[plans.full]
+root = "decode"
+terminal = "error"
+time_budget_ms = 200
+links = [
+  "decode -> cart", "decode -> route", "decode -> channels", "decode -> mirrors",
+  "decode -> stock", "decode -> fx", "decode -> audit",
+  "route -> standard : standard", "route -> express : express",
+  "standard -> eta", "express -> eta",
+  "channels -> email : email", "channels -> sms : sms", "channels -> push : push",
+  "email -> receipts", "sms -> receipts", "push -> receipts",
+  "mirrors -> a", "mirrors -> b", "mirrors -> c",
+  "a -> first", "b -> first", "c -> first",
+  "cart -> collect", "eta -> collect", "receipts -> collect", "first -> collect",
+  "stock -> collect", "fx -> collect",
+  "collect -> check", "check -> encode",
+]
+
+[plans.full.nodes]
+decode   = { module = "FullDecoder", spawn = true }
+cart     = { call = "price_cart", inputs = { items = "items", seed = "seed" },
+             outputs = { lines = "lines", failed = "failed" } }
+route    = { module = "BySpeed" }
+standard = { module = "Shipping", config = { service = "shipping", speed = "standard" } }
+express  = { module = "Shipping", config = { service = "shipping", speed = "express" } }
+eta      = { module = "Eta" }
+channels = { module = "Channels", spawn = true }
+email    = { module = "Notify", config = { name = "email" } }
+sms      = { module = "Notify", config = { name = "sms" } }
+push     = { module = "Notify", config = { name = "push" } }
+receipts = { module = "Receipts" }
+mirrors  = { module = "Pass" }
+a        = { module = "Mirror", config = { name = "a" } }
+b        = { module = "Mirror", config = { name = "b" } }
+c        = { module = "Mirror", config = { name = "c" } }
+first    = { module = "FirstAnswer" }
+stock    = { module = "StockViaGrpc", config = { service = "self" } }
+fx       = { module = "RateViaPlan" }
+audit    = { module = "Audit" }
+collect  = { module = "Rejoin" }
+check    = { module = "Check" }
+encode   = { module = "FullEncoder" }
+error    = { module = "ErrorEncoder" }
+
+# Called once per order: prices every line, keeping the planned failures.
+[plans.price_cart]
+inputs  = ["items", "seed"]
+outputs = ["lines", "failed"]
+time_budget_ms = 150
+root = "each"
+links = ["each -> tally"]
+
+[plans.price_cart.nodes]
+each  = { for_each = "items", as = "item", plan = "price_line", inputs = { seed = "seed" },
+          outputs = { line_cents = "lines" }, concurrency = 4, on_error = "collect", failed = "unpriced" }
+tally = { module = "Tally" }
+
+# Called once per line: priced by the prices service or on the `cpu` pool.
+[plans.price_line]
+inputs  = ["item", "seed"]
+outputs = ["line_cents"]
+root = "kind"
+links = ["kind -> catalogue : catalogue", "kind -> local : local", "catalogue -> line", "local -> line"]
+
+[plans.price_line.nodes]
+kind      = { module = "ByKind" }
+catalogue = { module = "Lookup", config = { service = "prices" } }
+local     = { module = "Compute", config = { pool = "cpu" } }
+line      = { module = "LinePrice" }
+
+# Served over gRPC as `Stock`; `full` calls it through this server.
+[plans.stock]
+root = "decode"
+terminal = "error"
+time_budget_ms = 100
+links = ["decode -> count", "count -> encode"]
+
+[plans.stock.nodes]
+decode = { module = "StockDecoder" }
+count  = { module = "StockCount" }
+encode = { module = "StockEncoder" }
+error  = { module = "ErrorEncoder" }
+
+# Run by `full` with execute_plan; fails on purpose for one seed in 16.
+[plans.fx]
+root = "decode"
+terminal = "error"
+time_budget_ms = 100
+links = ["decode -> rate", "rate -> encode"]
+
+[plans.fx.nodes]
+decode = { module = "FxDecoder" }
+rate   = { module = "FxRate" }
+encode = { module = "FxText" }
+error  = { module = "ErrorEncoder" }
+
+# The counters no metric shows, for the soak's last check.
+[plans.stats]
+root = "decode"
+terminal = "error"
+links = ["decode -> encode"]
+
+[plans.stats.nodes]
+decode = { module = "Ignore" }
+encode = { module = "StatsEncoder" }
+error  = { module = "ErrorEncoder" }

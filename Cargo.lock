@@ -908,6 +908,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "forkline-soak"
+version = "1.0.0-rc.3"
+dependencies = [
+ "axum",
+ "bytes",
+ "forkline",
+ "forkline-kafka",
+ "forkline-orders",
+ "forkline-server",
+ "forkline-services",
+ "http",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "toml",
+]
+
+[[package]]
 name = "forkline-testkit"
 version = "1.0.0-rc.3"
 dependencies = [

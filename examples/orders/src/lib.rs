@@ -353,6 +353,43 @@ impl Terminal for ErrorEncoder {
     }
 }
 
+/// The fake backend `orders-backend` serves: `/prices/{sku,sku,...}` answers
+/// one `sku cents` line per item, and `/shipping/{speed}/{postcode}` answers
+/// `cents days`.
+pub mod backend {
+    use axum::Router;
+    use axum::extract::Path;
+    use axum::routing::get;
+
+    /// A made-up but stable price for a SKU, in cents.
+    pub fn price(sku: &str) -> u64 {
+        sku.bytes().map(u64::from).sum::<u64>() % 900 + 100
+    }
+
+    /// The shipping quote for a speed and postcode: cents and days.
+    pub fn shipping(speed: &str, postcode: &str) -> (u64, u32) {
+        let zone = postcode.bytes().next().map_or(0, |b| u64::from(b.saturating_sub(b'0')));
+        match speed {
+            "express" => (1200 + 50 * zone, 1),
+            _ => (450 + 20 * zone, 3),
+        }
+    }
+
+    async fn prices(Path(skus): Path<String>) -> String {
+        skus.split(',').map(|sku| format!("{sku} {}\n", price(sku))).collect()
+    }
+
+    async fn quote(Path((speed, postcode)): Path<(String, String)>) -> String {
+        let (cents, days) = shipping(&speed, &postcode);
+        format!("{cents} {days}")
+    }
+
+    /// Both routes.
+    pub fn router() -> Router {
+        Router::new().route("/prices/{skus}", get(prices)).route("/shipping/{speed}/{postcode}", get(quote))
+    }
+}
+
 /// Every module in this application.
 pub fn registry() -> Result<Registry, RegistryError> {
     Registry::builder()
