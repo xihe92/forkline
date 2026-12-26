@@ -223,10 +223,13 @@ jobs:
           name: h2spec
           path: target/h2spec/
 
-  # The orders example (fork, branch, join, two backend calls per request)
-  # at 5,000 requests per second for 30 minutes. Fails if memory, open file
+  # The soak server (examples/soak) for 30 minutes: the orders example's
+  # plan at 5,000 requests per second, and `full`, which uses every plan
+  # feature and checks its own answer, at 1,000. Fails if memory, open file
   # descriptors or threads keep growing after warm-up, if more than 0.1% of
-  # requests fail, or if the server panics (see scripts/soak.sh). It runs on
+  # either route's requests fail, if `full` gives one wrong answer or leaves
+  # a node or a rare case unexercised, or if the server panics (see
+  # scripts/soak.sh). It runs on
   # jemalloc, as recommended for production, whose statistics separate the
   # bytes in use (a leak) from memory held for reuse. A manual run can soak
   # longer (soak_minutes, up to 5.5 hours: GitHub stops jobs after 6) or on
@@ -244,12 +247,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: install oha (the version scripts/soak.sh reads the report of)
         run: cargo install oha --version 1.17.0 --locked
-      - name: build the orders example
+      - name: build the soak server and the orders backend
         env:
           ALLOCATOR: ${{ inputs.allocator || 'jemalloc' }}
         run: |
-          if [ "$ALLOCATOR" = jemalloc ]; then features="--features jemalloc"; else features=""; fi
-          cargo build --release -p forkline-orders --bins $features
+          if [ "$ALLOCATOR" = jemalloc ]; then features="--features forkline-soak/jemalloc"; else features=""; fi
+          cargo build --release -p forkline-soak -p forkline-orders --bins $features
       - name: soak
         env:
           MINUTES: ${{ inputs.soak_minutes || 30 }}
@@ -266,14 +269,19 @@ jobs:
             target/soak/samples.csv
             target/soak/summary.txt
             target/soak/oha.err
+            target/soak/oha-full.err
             target/soak/server.log
             target/soak/metrics.txt
+            target/soak/stats.json
 
-  # The Kafka example (a source whose plan publishes each record on) at 1,000
-  # records per second for 30 minutes, against one KRaft broker. Fails if
-  # memory, file descriptors or threads keep growing, if the lag keeps rising,
-  # if the group doesn't catch up once the load stops, or if the server
-  # panics (see scripts/soak-kafka.sh).
+  # The soak server with two consumer groups on 1,000 orders per second for
+  # 30 minutes, against one KRaft broker: one runs `full` per record (every
+  # plan feature, checking its own answer), the other runs a batch plan that
+  # checks each record and publishes one total per batch. Fails if memory,
+  # file descriptors or threads keep growing, if a group's lag keeps rising,
+  # if a group doesn't catch up once the load stops, if an answer is wrong or
+  # a node or rare case never ran, or if the server panics (see
+  # scripts/soak-kafka.sh).
   soak-kafka:
     name: 30-minute Kafka soak
     needs: base
@@ -289,7 +297,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release -p forkline-kafka-example --features jemalloc
+      - run: cargo build --release -p forkline-soak -p forkline-orders -p forkline-kafka-example --bins --features forkline-soak/jemalloc
       - name: create the topics
         run: |
           for _ in $(seq 1 60); do (echo > /dev/tcp/127.0.0.1/9092) 2>/dev/null && break; sleep 1; done
@@ -307,3 +315,4 @@ jobs:
             target/soak-kafka/summary.txt
             target/soak-kafka/server.log
             target/soak-kafka/metrics.txt
+            target/soak-kafka/stats.json

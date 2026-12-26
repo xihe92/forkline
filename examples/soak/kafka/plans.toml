@@ -1,0 +1,31 @@
+# The Kafka soak's plans (scripts/soak-kafka.sh appends them to ../plans.toml,
+# whose `full` the record-mode group runs and whose `price_cart` these call).
+# They need the `events` producer of services.toml here.
+
+# Kafka batch mode (scripts/soak-kafka.sh): one run per batch of `soak-in`.
+# Each record's order is priced by `price_cart` and checked, then the batch's
+# total is published to `soak-out`.
+[plans.full_batch]
+inputs = ["records"]
+time_budget_ms = 5000
+root = "each"
+links = ["each -> sum", "sum -> publish"]
+
+[plans.full_batch.nodes]
+each    = { for_each = "records", as = "record", plan = "record_total", outputs = { record_cents = "totals" },
+            concurrency = 8, on_error = "collect", failed = "bad" }
+sum     = { module = "SumBatch" }
+publish = { module = "Publish", config = { service = "events", topic = "soak-out" } }
+
+# Called once per record of a batch.
+[plans.record_total]
+inputs  = ["record"]
+outputs = ["record_cents"]
+root = "parse"
+links = ["parse -> cart", "cart -> check"]
+
+[plans.record_total.nodes]
+parse = { module = "ParseRecord" }
+cart  = { call = "price_cart", inputs = { items = "items", seed = "seed" },
+          outputs = { lines = "lines", failed = "failed" } }
+check = { module = "RecordCheck" }

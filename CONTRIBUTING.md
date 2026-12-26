@@ -47,8 +47,9 @@ A nightly run:
   tested, in the same job, and fails on a regression over 10%
   (`scripts/bench-check.py`) or a p99 over 50 µs for the 7-node fork/join
   plan; this and the soak run only when `main` changed in more than docs;
-- soaks the orders example for 30 minutes at 5,000 requests a second on
-  jemalloc (`scripts/soak.sh`); a manual run can soak up to 5.5 hours with
+- soaks the soak server for 30 minutes on jemalloc (`scripts/soak.sh`): the
+  orders example's plan at 5,000 requests a second, and `full`, which uses
+  every plan feature and checks its own answers, at 1,000; a manual run can soak up to 5.5 hours with
   `gh workflow run nightly.yml -f force=true -f soak_minutes=330`, and choose
   `-f allocator=system`;
 - fuzzes every target for 30 minutes;
@@ -91,7 +92,7 @@ Before tagging a release:
    after 6 hours, so this one runs by hand:
 
    ```sh
-   cargo build --release -p forkline-orders --bins
+   cargo build --release -p forkline-soak -p forkline-orders --bins
    scripts/soak.sh 86400 5000 target/soak
    ```
 

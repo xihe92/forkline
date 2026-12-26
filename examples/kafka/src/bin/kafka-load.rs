@@ -1,7 +1,7 @@
 //! The Kafka soak's load and its check.
 //!
 //! ```sh
-//! kafka-load produce <brokers> <topic> <records_per_second> <seconds>   # prints how many it sent
+//! kafka-load produce <brokers> <topic> <records_per_second> <seconds> [value]   # prints how many it sent
 //! kafka-load lag <brokers> <group> <topic>                             # prints the group's lag
 //! ```
 
@@ -15,9 +15,14 @@ use rdkafka::{ClientConfig, Offset, TopicPartitionList};
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let result = match args.get(1).map(String::as_str) {
-        Some("produce") if args.len() == 6 => produce(&args[2], &args[3], &args[4], &args[5]),
+        Some("produce") if args.len() == 6 || args.len() == 7 => {
+            produce(&args[2], &args[3], &args[4], &args[5], args.get(6).map(String::as_str))
+        }
         Some("lag") if args.len() == 5 => lag(&args[2], &args[3], &args[4]),
-        _ => Err("usage: kafka-load produce <brokers> <topic> <rate> <seconds> | lag <brokers> <group> <topic>".into()),
+        _ => {
+            Err("usage: kafka-load produce <brokers> <topic> <rate> <seconds> [value] | lag <brokers> <group> <topic>"
+                .into())
+        }
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -28,9 +33,9 @@ fn main() -> ExitCode {
     }
 }
 
-/// Send `rate` records a second for `seconds`, 200 bytes each, then print
-/// how many the broker acknowledged.
-fn produce(brokers: &str, topic: &str, rate: &str, seconds: &str) -> Result<(), String> {
+/// Send `rate` records a second for `seconds`, each `value` (200 bytes of
+/// `x` without one), then print how many the broker acknowledged.
+fn produce(brokers: &str, topic: &str, rate: &str, seconds: &str, value: Option<&str>) -> Result<(), String> {
     let rate: u64 = rate.parse().map_err(|e| format!("rate: {e}"))?;
     let seconds: u64 = seconds.parse().map_err(|e| format!("seconds: {e}"))?;
     let producer: ThreadedProducer<DefaultProducerContext> = ClientConfig::new()
@@ -38,7 +43,7 @@ fn produce(brokers: &str, topic: &str, rate: &str, seconds: &str) -> Result<(), 
         .set("linger.ms", "5")
         .create()
         .map_err(|e| e.to_string())?;
-    let value = vec![b'x'; 200];
+    let value = value.map_or_else(|| vec![b'x'; 200], |v| v.as_bytes().to_vec());
     let start = Instant::now();
     let mut sent = 0u64;
     while start.elapsed() < Duration::from_secs(seconds) {

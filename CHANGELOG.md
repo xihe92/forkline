@@ -111,6 +111,21 @@ off by default too.
 - The admin listener is HTTP/1.1 only. gRPC listeners are unchanged
   (HTTP/2 only).
 
+### Soaks cover every plan feature
+
+- The HTTP soak runs a new server, `examples/soak`. Besides the orders
+  example's plan, at the same rate as before so the numbers still compare,
+  it runs `full` at 1,000 requests a second. Every request goes through a
+  `call` and `for_each` in collect mode, a multibranch, a partial join that
+  cancels paths, `spawn`, a detached path cut at the deadline, a thread
+  pool, `execute_plan` and a gRPC call. A per-request seed varies the paths,
+  and the plan checks its own answer: one wrong answer fails the soak, as
+  does a node or a rare case that never ran.
+- The Kafka soak runs `full` per record in one consumer group, and a
+  batch-mode plan, checking each record and publishing one total per batch,
+  in another.
+- `kafka-load produce` takes an optional record value.
+
 ## 1.0.0-rc.2 (2026-12-02)
 
 The first release on crates.io. Module contracts use new access words, so

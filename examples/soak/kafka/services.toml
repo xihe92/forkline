@@ -1,0 +1,7 @@
+# Appended to ../services.toml by scripts/soak-kafka.sh: the producer that
+# publishes each batch's total.
+[services.events]
+kind = "kafka"
+brokers = "127.0.0.1:9092"
+producers = 4
+client = { "linger.ms" = "1" }

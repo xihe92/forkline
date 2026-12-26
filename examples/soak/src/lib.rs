@@ -192,6 +192,8 @@ pub mod counters {
         COLLECTED_FAILURES: "Lines that failed on purpose and were collected.",
         FX_FALLBACKS: "Requests whose `fx` plan failed on purpose.",
         CHECK_FAILURES: "Requests whose answer was wrong.",
+        BATCHES: "Kafka batches summed.",
+        BATCH_RECORDS: "Records in the Kafka batches summed.",
     }
 
     /// Add one.
@@ -938,6 +940,111 @@ impl Encode for FullEncoder {
     }
 }
 
+// ---- Kafka batch mode: full_batch and record_total ----------------------------------
+
+forkline::interface! {
+    /// The order a record carries, and its seed.
+    pub struct ParseRecordIo {
+        read     record:   forkline_kafka::KafkaRecord,
+        engraved items:    Vec<Item>,
+        engraved postcode: String,
+        engraved seed:     u64,
+    }
+}
+
+/// Reads the order in a record's value; the seed comes from the record's
+/// partition and offset, so a retried batch gets the same answers.
+#[derive(Debug)]
+pub struct ParseRecord;
+no_config!(ParseRecord);
+
+impl Module for ParseRecord {
+    type Io<'a> = ParseRecordIo<'a>;
+    async fn call(&self, _cx: &Ctx, mut io: ParseRecordIo<'_>) -> Result<(), NodeError> {
+        let record = io.record();
+        let seed = model::mix((u64::from(record.partition.unsigned_abs()) << 48) ^ record.offset.unsigned_abs());
+        let order: FullOrder = serde_json::from_slice(record.value.as_deref().unwrap_or_default())
+            .map_err(|e| NodeError::bad_request(format!("invalid order: {e}")))?;
+        io.set_items(order.items);
+        io.set_postcode(order.postcode);
+        io.set_seed(seed);
+        Ok(())
+    }
+}
+
+forkline::interface! {
+    /// A record's priced lines, to check and sum.
+    pub struct RecordCheckIo {
+        read     items:        Vec<Item>,
+        read     postcode:     String,
+        read     seed:         u64,
+        read     lines:        Vec<u64>,
+        read     failed:       Vec<u64>,
+        engraved record_cents: u64,
+    }
+}
+
+/// Checks a record's lines against [`model::expected`] and sums them.
+#[derive(Debug)]
+pub struct RecordCheck;
+no_config!(RecordCheck);
+
+impl Module for RecordCheck {
+    type Io<'a> = RecordCheckIo<'a>;
+    async fn call(&self, _cx: &Ctx, mut io: RecordCheckIo<'_>) -> Result<(), NodeError> {
+        let want = model::expected(io.items(), io.postcode(), *io.seed());
+        if (io.lines(), io.failed()) != (&want.lines, &want.failed) {
+            inc(&counters::CHECK_FAILURES);
+            return Err(NodeError::internal(format!(
+                "soak check failed for seed {}: lines {:?} failed {:?}, want {:?} {:?}",
+                io.seed(),
+                io.lines(),
+                io.failed(),
+                want.lines,
+                want.failed
+            )));
+        }
+        let cents = io.lines().iter().sum();
+        io.set_record_cents(cents);
+        Ok(())
+    }
+}
+
+forkline::interface! {
+    /// A batch's totals, to sum and publish.
+    pub struct SumBatchIo {
+        read     records: Vec<forkline_kafka::KafkaRecord>,
+        read     totals:  Vec<u64>,
+        read     bad:     Vec<ElementFailure>,
+        engraved value:   Bytes,
+    }
+}
+
+/// Sums the batch, one total per record, into the value to publish. A record
+/// that failed fails the batch with that record's kind, so it is retried.
+#[derive(Debug)]
+pub struct SumBatch;
+no_config!(SumBatch);
+
+impl Module for SumBatch {
+    type Io<'a> = SumBatchIo<'a>;
+    async fn call(&self, _cx: &Ctx, mut io: SumBatchIo<'_>) -> Result<(), NodeError> {
+        if let Some(f) = io.bad().first() {
+            return Err(NodeError::new(f.kind, format!("record {}: {}", f.index, f.message)));
+        }
+        let (n, totals) = (io.records().len(), io.totals());
+        if totals.len() != n {
+            inc(&counters::CHECK_FAILURES);
+            return Err(NodeError::internal(format!("soak check failed: {} totals for {n} records", totals.len())));
+        }
+        let summary = serde_json::json!({ "records": n, "cents": totals.iter().sum::<u64>() });
+        inc(&counters::BATCHES);
+        counters::BATCH_RECORDS.fetch_add(n as u64, Ordering::Relaxed);
+        io.set_value(Bytes::from(serde_json::to_vec(&summary)?));
+        Ok(())
+    }
+}
+
 // ---- stats -----------------------------------------------------------------------
 
 /// Ignores the body.
@@ -1003,6 +1110,10 @@ pub fn registry() -> Result<Registry, RegistryError> {
         .join::<Rejoin>("Rejoin")
         .module::<Check>("Check")
         .encode::<FullEncoder>("FullEncoder")
+        .module::<ParseRecord>("ParseRecord")
+        .module::<RecordCheck>("RecordCheck")
+        .module::<SumBatch>("SumBatch")
+        .module::<forkline_kafka::Publish>("Publish")
         .decode::<Ignore>("Ignore")
         .encode::<StatsEncoder>("StatsEncoder")
         .build()
